@@ -41,12 +41,17 @@ function drawRoleBar() {
 }
 const haptic = (t = "light") => { try { tg.HapticFeedback.impactOccurred(t); } catch (_) {} };
 
+// Вход: внутри Telegram — подпись мини-приложения, в обычном браузере — сессия после входа
+const SESSION_KEY = "uf_session";
+const inTg = () => !!(tg && tg.initData);
+const getSession = () => { try { return localStorage.getItem(SESSION_KEY) || ""; } catch (_) { return ""; } };
+const setSession = (t) => { try { if (t) localStorage.setItem(SESSION_KEY, t); else localStorage.removeItem(SESSION_KEY); } catch (_) {} };
 async function api(action, params = {}) {
-  const r = await fetch(API, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-init-data": tg ? tg.initData : "" },
-    body: JSON.stringify({ action, params }),
-  });
+  const headers = { "content-type": "application/json" };
+  if (inTg()) headers["x-init-data"] = tg.initData; else if (getSession()) headers["x-session"] = getSession();
+  const r = await fetch(API, { method: "POST", headers, body: JSON.stringify({ action, params }) });
+  // сессия в браузере истекла — возвращаем на экран входа
+  if (r.status === 401 && !inTg() && getSession() && !action.startsWith("auth_")) { setSession(""); location.reload(); }
   const j = await r.json().catch(() => ({ ok: false, error: "Сервер недоступен" }));
   if (!j.ok) throw new Error(j.error || "Ошибка");
   return j.data;
@@ -71,7 +76,7 @@ function sheet(html, mount) {
 }
 function closeSheet() { document.getElementById("sheet").classList.add("hidden"); }
 function bindLinks(root) {
-  root.querySelectorAll("[data-open]").forEach((a) => a.onclick = (e) => { e.preventDefault(); const u = a.dataset.open; if (tg && u.startsWith("https://t.me/")) tg.openTelegramLink(u); else if (tg) tg.openLink(u); else window.open(u); });
+  root.querySelectorAll("[data-open]").forEach((a) => a.onclick = (e) => { e.preventDefault(); const u = a.dataset.open; if (inTg() && u.startsWith("https://t.me/")) tg.openTelegramLink(u); else if (inTg()) tg.openLink(u); else window.open(u); });
 }
 const q = (root, sel) => root.querySelector(sel);
 const val = (root, sel) => (root.querySelector(sel) || {}).value;
@@ -292,7 +297,7 @@ function certShareSheet(c) {
   sheet(`${certCard(c)}
     <p class="small muted center" style="margin-top:10px">По ссылке получатель попадёт в бот, откроет сертификат и выберет время.</p>
     <button class="btn primary" id="sh">Поделиться в Telegram</button><button class="btn" id="cp">Скопировать ссылку</button>`, (el) => {
-    q(el, "#sh").onclick = () => { const u = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`; if (tg) tg.openTelegramLink(u); else window.open(u); };
+    q(el, "#sh").onclick = () => { const u = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`; if (inTg()) tg.openTelegramLink(u); else window.open(u); };
     q(el, "#cp").onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Ссылка скопирована"); } catch (_) { sheet(`<p>Скопируйте ссылку:</p><input value="${esc(link)}" readonly onclick="this.select()">`); } };
   });
 }
@@ -870,32 +875,72 @@ async function renderMe() {
       ${r.reason ? `<p class="small muted">${esc(r.reason)}</p>` : ""}${r.note ? `<p class="small">${esc(r.note)}</p>` : ""}
       ${r.status === "sent" ? `<p>Мы отправили деньги. Получили?</p><button class="btn primary" data-rc="${r.id}">Да, возврат получил</button>` : `<p class="small muted">Оформляем возврат — сообщим, когда отправим.</p>`}</div>`).join("")}
     ${myRoles().length > 1 ? `<button class="btn ghost" id="sw">Сменить роль · сейчас ${roleLabel(S.role)}</button>` : ""}
+    ${S.me.tg_id ? "" : `<label>Имя</label><input id="fnm" value="${esc(S.me.first_name || "")}" placeholder="Как к вам обращаться">`}
     <label>Телефон</label><div class="row"><input id="ph" type="tel" value="${esc(S.me.phone || "")}" placeholder="+7…"><button class="btn sm" id="sv">OK</button></div>
+    ${S.me.email ? `<p class="small muted">Почта для входа: ${esc(S.me.email)}</p>` : ""}
+    ${inTg() ? "" : `<button class="btn ghost" id="lout">Выйти</button>`}
     ${buyer ? `<h2>История покупок</h2>` : ""}${pays.map((p) => `<div class="card"><div class="row between"><span>${p.title ? esc(p.title) : PURPOSE[p.purpose]}</span>${chip(p.status)}</div>
       ${["awaiting_receipt", "rejected"].includes(p.status) ? payBlock(p) : `<p class="small muted">${money(p.amount)} · ${fdt(p.created_at)}</p>`}</div>`).join("") || (buyer ? `<p class="muted">Покупок пока не было</p>` : "")}
     ${certs.length ? `<h2>Мои сертификаты</h2>` + certs.map((c) => `<div class="card"><div class="row between"><b>${money(c.value)}</b>${chip(c.status)}</div>${c.code ? `<p>Код: <code>${esc(c.code)}</code></p>` : ""}${c.recipient_name ? `<p class="small muted">Для: ${esc(c.recipient_name)}</p>` : ""}${c.code && c.status === "active" ? `<button class="btn sm" data-myqr="${c.id}">QR и ссылка для получателя</button>` : ""}</div>`).join("") : ""}
     ${buyer ? `<h2>Документы</h2><button class="btn ghost" id="offer">Публичная оферта</button>` : ""}`;
   bindPay($app);
-  q($app, "#sv").onclick = async () => { await run(() => api("profile_update", { phone: val($app, "#ph") }), "Сохранено"); S.me.phone = val($app, "#ph"); };
+  q($app, "#sv").onclick = async () => {
+    const p = { phone: val($app, "#ph") };
+    if (q($app, "#fnm") && val($app, "#fnm").trim()) p.first_name = val($app, "#fnm").trim().slice(0, 80);
+    await run(() => api("profile_update", p), "Сохранено"); Object.assign(S.me, p);
+  };
+  const lo = q($app, "#lout"); if (lo) lo.onclick = async () => { try { await api("auth_logout"); } catch (_) {} setSession(""); location.reload(); };
   const sw = q($app, "#sw"); if (sw) sw.onclick = rolePicker;
   $app.querySelectorAll("[data-myqr]").forEach((b) => b.onclick = () => certShareSheet(certs.find((x) => x.id === b.dataset.myqr)));
   $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = async () => { await run(() => api("refund_confirm", { id: b.dataset.rc }), "Спасибо! Возврат закрыт"); renderMe(); });
   if (q($app, "#offer")) q($app, "#offer").onclick = () => sheet(`<h2>Оферта</h2><div class="pre small">${esc(S.settings.offer.text)}</div>`);
 }
 
+// ---------- вход в обычном браузере ----------
+async function loginScreen() {
+  let cfg = { name: "UNDERFOUND", bot: null, email: false };
+  try { cfg = await api("auth_config"); } catch (_) {}
+  $app.innerHTML = `<div class="splash" style="justify-items:center">
+    <div class="logo">UNDER<span>FOUND</span></div><p class="muted">Вход в личный кабинет школы</p>
+    <div class="card" style="width:min(360px,92vw);text-align:left">
+      ${cfg.bot ? `<div id="tgw" style="display:grid;place-content:center;min-height:48px"></div><p class="small muted" style="text-align:center">Через Telegram придут напоминания об уроках</p>` : ""}
+      ${cfg.bot && cfg.email ? `<p class="small muted" style="text-align:center;margin:12px 0">или</p>` : ""}
+      ${cfg.email ? `<div id="em"><label>Почта</label><input id="lem" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com"><button class="btn primary" id="lgo">Получить код</button></div>`
+        : `<p class="small muted" style="text-align:center">Вход по почте скоро появится.</p>`}
+    </div>
+    ${cfg.bot ? `<p class="small muted">Или откройте школу в Telegram: <a href="https://t.me/${esc(cfg.bot)}">@${esc(cfg.bot)}</a></p>` : ""}</div>`;
+  const enter = (token) => { setSession(token); location.reload(); };
+  if (cfg.bot) {
+    // виджет «Войти через Telegram»: Telegram подписывает данные, сервер проверяет подпись
+    window.ufTgAuth = async (u) => { try { enter((await api("auth_tg", u)).token); } catch (e) { toast(e.message, true); } };
+    const sc = document.createElement("script");
+    sc.async = true; sc.src = "https://telegram.org/js/telegram-widget.js?22";
+    const at = { "data-telegram-login": cfg.bot, "data-size": "large", "data-radius": "10", "data-request-access": "write", "data-onauth": "ufTgAuth(user)" };
+    Object.keys(at).forEach((k) => sc.setAttribute(k, at[k]));
+    q($app, "#tgw").appendChild(sc);
+  }
+  if (cfg.email) q($app, "#lgo").onclick = async () => {
+    const email = val($app, "#lem").trim();
+    if (!email) return toast("Введите почту", true);
+    try { await api("auth_email_start", { email }); } catch (e) { return toast(e.message, true); }
+    q($app, "#em").innerHTML = `<p class="small muted">Код отправлен на ${esc(email)}. Если письма нет, проверьте папку «Спам».</p>
+      <label>Код из письма</label><input id="lcd" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="000000">
+      <button class="btn primary" id="lok">Войти</button><button class="btn ghost" id="lbk">Другая почта</button>`;
+    q($app, "#lbk").onclick = loginScreen;
+    q($app, "#lok").onclick = async () => { try { enter((await api("auth_email_verify", { email, code: val($app, "#lcd") })).token); } catch (e) { toast(e.message, true); } };
+  };
+}
+
 // ---------- старт ----------
 (async function boot() {
   if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#0b0b0d"); tg.setBackgroundColor("#0b0b0d"); } catch (_) {} }
-  if (!tg || !tg.initData) {
-    $app.innerHTML = `<div class="splash"><div class="logo">UNDER<span>FOUND</span></div><p class="muted">Откройте приложение через Telegram-бота школы.</p></div>`;
-    return;
-  }
+  if (!inTg() && !getSession()) return loginScreen();
   try {
     const [me, info] = await Promise.all([api("me"), api("info")]);
     S.me = me.user; S.teacher = me.teacher; S.settings = me.settings; S.info = info;
     const rs = myRoles();
     if (rs.length > 1) rolePicker(); else startRole(rs[0]);
-    const sp = (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
+    const sp = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
     const certCode = new URLSearchParams(location.search).get("cert") || (sp.startsWith("cert_") ? sp.slice(5) : "");
     if (certCode) certViewSheet(certCode);
   } catch (e) {

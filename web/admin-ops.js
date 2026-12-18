@@ -204,9 +204,11 @@ function personSheet(u, done) {
     <label>Имя</label><input id="fn" value="${esc((u && u.first_name) || "")}">
     <label>Фамилия</label><input id="ln" value="${esc((u && u.last_name) || "")}">
     <label>Телефон</label><input id="ph" inputmode="tel" placeholder="+7 ..." value="${esc((u && u.phone) || "")}">
+    <label>Почта для входа на сайт (необязательно)</label><input id="em" type="email" inputmode="email" placeholder="name@example.com" value="${esc((u && u.email) || "")}">
+    <p class="small muted">По этой почте человек сможет сам войти на сайт без Telegram: ему придёт код.</p>
     <button class="btn primary" id="go">${u ? "Сохранить" : "Создать карточку"}</button>`, (el) => {
     q(el, "#go").onclick = async () => {
-      const p = { first_name: val(el, "#fn"), last_name: val(el, "#ln"), phone: val(el, "#ph") };
+      const p = { first_name: val(el, "#fn"), last_name: val(el, "#ln"), phone: val(el, "#ph"), email: val(el, "#em") };
       if (!p.first_name.trim()) return toast("Укажите имя", true);
       if (u) { await run(() => api("user_update", { user_id: u.id, ...p }), "Сохранено"); closeSheet(); if (done) done(); return; }
       const r = await run(() => api("user_card_create", p), "Карточка создана");
@@ -258,7 +260,7 @@ async function teamAccess(box) {
   const draw = async () => {
     const list = await api("users_list", { q: val(box, "#sq") });
     const R = [["owner", "фаундер"], ["admin", "администратор"], ["teacher", "преподаватель"], ["student", "резидент"]];
-    q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b>${ulink(u)}${noTgChip(u)}<p class="small muted">${esc(u.phone || "")}</p>
+    q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b>${ulink(u)}${noTgChip(u)}<p class="small muted">${esc([u.phone, u.email].filter(Boolean).join(" · "))}</p>
       <div class="row wrap" style="margin-bottom:8px">${u.tg_id ? "" : `<button class="btn sm" data-lk="${u.id}">Ссылка для привязки</button>`}<button class="btn sm ghost" data-ed="${u.id}">Изменить</button><button class="btn sm ghost" data-mg="${u.id}">Объединить дубль</button></div>
       <div class="row wrap">${R.map(([r, l]) => `<label class="check" style="margin:0"><input type="checkbox" data-u="${u.id}" data-r="${r}" ${u.roles.includes(r) ? "checked" : ""}> ${l}</label>`).join("")}</div>
       <button class="btn sm" data-sv="${u.id}">Сохранить роли</button></div>`).join("") || empty("Никого");

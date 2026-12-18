@@ -12,21 +12,36 @@ async function rpc(fn: string, args: Record<string, unknown> = {}) {
   if (error) fail(error.message || "Ошибка базы");
   return data;
 }
+// почта для входа по коду: одна почта — один профиль
+function mail(v: unknown): string | null {
+  const e = String(v ?? "").trim().toLowerCase();
+  if (!e) return null;
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(e) || e.length > 200) fail("Проверьте адрес почты");
+  return e;
+}
+async function setEmail(userId: string, email: string | null) {
+  const { error } = await db.from("users").update({ email }).eq("id", userId);
+  if (error) fail(error.code === "23505" ? "Эта почта уже привязана к другому профилю" : error.message);
+}
 export const linkUrl = (s: any, code: string | null) =>
   code && s.internal?.bot_username ? `https://t.me/${s.internal.bot_username}?start=link_${code}` : null;
 
 export const peopleActions: Record<string, (c: C) => Promise<unknown>> = {
   async user_card_create({ user, s, p }) {
     needStaff(user);
+    const email = mail(p.email);
     const u = await rpc("card_create", { p_first: txt(p.first_name, 80) ?? "", p_last: txt(p.last_name, 80), p_phone: txt(p.phone, 40), p_by: user.id });
+    if (email) { await setEmail(u.id, email); u.email = email; }
     return { user: u, link: linkUrl(s, u.link_code) };
   },
   async user_update({ user, p }) {
     needStaff(user);
     const first = txt(p.first_name, 80);
     if (!first) fail("Укажите имя");
+    const email = mail(p.email);
     const { error } = await db.from("users").update({ first_name: first, last_name: txt(p.last_name, 80), phone: txt(p.phone, 40), name_locked: true }).eq("id", p.user_id);
     if (error) fail(error.message);
+    if (p.email !== undefined) await setEmail(p.user_id, email);
     return { ok: true };
   },
   async user_link({ user, s, p }) {

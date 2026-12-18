@@ -12,7 +12,7 @@ export const db: SupabaseClient = createClient(
 
 export const cors = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "content-type, x-init-data, authorization, apikey, x-client-info",
+  "Access-Control-Allow-Headers": "content-type, x-init-data, x-session, authorization, apikey, x-client-info",
   "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
 };
 

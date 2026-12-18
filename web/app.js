@@ -171,6 +171,19 @@ async function render() {
   const fn = { home: renderHome, lessons: renderLessons, shop: renderShop, rent: renderRent, teacher: renderTeacher, admin: renderAdmin, me: renderMe }[S.tab] || renderHome;
   try { await fn(); bindLinks($app); } catch (e) { $app.innerHTML = `<div class="card">Ошибка: ${esc(e.message)}</div>`; }
 }
+// Сохранение прокрутки горизонтальных строк кнопок при перерисовке
+const saveSegs = () => [...document.querySelectorAll("#app .seg")].map((s) => s.scrollLeft);
+function restoreSegs(prev) {
+  document.querySelectorAll("#app .seg").forEach((s, i) => {
+    if (prev[i] != null) s.scrollLeft = prev[i];
+    const on = s.querySelector("button.on");
+    if (on) {
+      const l = on.offsetLeft - s.offsetLeft, r = l + on.offsetWidth;
+      if (l < s.scrollLeft) s.scrollLeft = l - 8;
+      else if (r > s.scrollLeft + s.clientWidth) s.scrollLeft = r - s.clientWidth + 8;
+    }
+  });
+}
 const loading = () => { $app.innerHTML = `<div class="splash"><div class="muted">Загрузка…</div></div>`; };
 
 // ================= ШКОЛА (гость) =================
@@ -338,6 +351,7 @@ async function renderRent() {
   const sc = S.settings.schedule;
   const days = []; for (let i = 0, d = localDate(); days.length < 9 && i < 40; i++, d = addDays(d, 1)) if (sc.rental_days.includes(wd(d))) days.push(d);
   S.sub.rentDay ||= days[0];
+  const segPos = saveSegs();
   const mine = await api("my_rentals").catch(() => []);
   $app.innerHTML = `${S.role === "student" ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← Витрина</button>` : ""}<h1>Аренда студии</h1>
     <p class="muted small">Пт–Вс, почасово. Минимум ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
@@ -350,6 +364,7 @@ async function renderRent() {
       ${r.status === "confirmed" && new Date(r.ends_at) > new Date(Date.now() - 12 * 3600e3) ? `<div class="row"><button class="btn sm" data-hin="${r.id}">Приёмка</button><button class="btn sm" data-hout="${r.id}">Сдача</button><button class="btn sm ghost" data-eq>Проблема с оборудованием</button></div>` : ""}
       ${["hold", "pending"].includes(r.status) ? `<button class="btn sm danger" data-rc="${r.id}">Отменить бронь</button>` : ""}</div>`).join("") : ""}`;
   $app.querySelectorAll("[data-d]").forEach((b) => b.onclick = () => { S.sub.rentDay = b.dataset.d; renderRent(); });
+  restoreSegs(segPos);
   const bk = q($app, "#back"); if (bk) bk.onclick = () => { S.tab = "shop"; render(); };
   bindPay($app);
   $app.querySelectorAll("[data-hin]").forEach((b) => b.onclick = () => handoverSheet("checkin", { rental_id: b.dataset.hin }));
@@ -485,13 +500,16 @@ function availabilitySheet(av) {
 // ================= АДМИН =================
 const ADMIN_TABS = [["dash", "Сводка"], ["leads", "Заявки"], ["pays", "Чеки"], ["students", "Абонементы"], ["sched", "Расписание"], ["rentals", "Аренда"], ["prices", "Цены"], ["equip", "Оборудование"], ["hand", "Приёмка"], ["certs", "Сертификаты"], ["people", "Команда"], ["owner", "Фаундер"]];
 async function renderAdmin() {
+  const segPos = saveSegs();
   S.sub.admin ||= "dash";
   const tabs = ADMIN_TABS.filter(([id]) => (id !== "owner" || S.role === "owner") && (id !== "prices" || S.role === "admin"));
   $app.innerHTML = `<div class="seg">${tabs.map(([id, l]) => `<button data-a="${id}" class="${S.sub.admin === id ? "on" : ""}">${l}</button>`).join("")}</div><div id="adm"><p class="muted">Загрузка…</p></div>`;
   $app.querySelectorAll("[data-a]").forEach((b) => b.onclick = () => { S.sub.admin = b.dataset.a; renderAdmin(); });
   const box = q($app, "#adm");
   const fn = { dash: aDash, leads: aLeads, pays: aPays, students: aStudents, sched: aSched, rentals: aRentals, equip: aEquip, hand: aHand, certs: aCerts, people: aPeople, owner: aOwner, prices: aPrices }[S.sub.admin];
+  restoreSegs(segPos);
   try { await fn(box); bindLinks(box); } catch (e) { box.innerHTML = `<div class="card">Ошибка: ${esc(e.message)}</div>`; }
+  restoreSegs(segPos);
 }
 async function aDash(box) {
   const d = await api("admin_dashboard");

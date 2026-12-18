@@ -250,12 +250,30 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data: exRows } = extraIds.length ? await db.from("rental_extras").select("*").in("id", extraIds).eq("active", true) : { data: [] };
     const extras = (exRows ?? []).map((x: any) => ({ id: x.id, name: x.name, price: x.price_type === "per_hour" ? x.price * n : x.price, price_type: x.price_type }));
     const amount = price(s, "rental", n) + extras.reduce((sum: number, x: any) => sum + x.price, 0);
+    // «Дополнительно»: позиции, о которых админ ответит «есть / нет»
+    const wishes: string[] = (Array.isArray(p.wishes) ? p.wishes : []).map((x: any) => String(x ?? "").trim().slice(0, 200)).filter(Boolean).slice(0, 10);
+    const requests = wishes.map((text) => ({ id: crypto.randomUUID(), text, status: "pending", answer: null, answered_at: null }));
     const holdUntil = new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString();
-    const { data: rental, error } = await db.from("rentals").insert({ renter_id: user.id, setup_id: sid, starts_at: start.toISOString(), ends_at: end.toISOString(), amount, extras, note: p.note || null, hold_expires_at: holdUntil }).select("*").single();
+    const { data: rental, error } = await db.from("rentals").insert({ renter_id: user.id, setup_id: sid, starts_at: start.toISOString(), ends_at: end.toISOString(), amount, extras, requests, hold_expires_at: holdUntil }).select("*").single();
     if (error) throw error;
     const pay = await createPayment(user.id, "rental", amount, rental.id);
     await db.from("rentals").update({ payment_id: pay.id }).eq("id", rental.id);
+    if (requests.length) await notifyStaff(`🛠 Запрос по аренде: ${esc(uname(user))}\n${fmtDateTime(start.toISOString())}–${fmtDateTime(end.toISOString()).slice(-5)}\n\nНужно:\n${requests.map((r) => "• " + esc(r.text)).join("\n")}\n\nОтветьте «есть / нет»: Панель → Аренда.`);
     return { rental: { ...rental, payment_id: pay.id }, payment: pay };
+  },
+  async rental_request_answer({ user, p }) {
+    need(user, "admin", "owner");
+    const { data: r } = await db.from("rentals").select("id,renter_id,starts_at,status,requests").eq("id", p.rental_id).maybeSingle();
+    if (!r) fail("Бронь не найдена", 404);
+    if (!["hold", "pending", "confirmed"].includes(r!.status)) fail("Бронь уже неактивна");
+    if (!["yes", "no"].includes(p.status)) fail("Выберите «Есть» или «Нет»");
+    const list: any[] = Array.isArray(r!.requests) ? r!.requests : [];
+    const item = list.find((x) => x.id === p.request_id);
+    if (!item) fail("Позиция не найдена", 404);
+    item.status = p.status; item.answer = String(p.answer ?? "").trim().slice(0, 300) || null; item.answered_at = new Date().toISOString();
+    await db.from("rentals").update({ requests: list }).eq("id", r!.id);
+    await notifyUser(r!.renter_id, `🛠 Ответ по аренде ${fmtDateTime(r!.starts_at)}\n«${esc(item.text)}» — ${p.status === "yes" ? "✅ есть" : "❌ нет"}${item.answer ? `\n${esc(item.answer)}` : ""}`);
+    return { ok: true };
   },
   async rental_extras_list() {
     const { data } = await db.from("rental_extras").select("id,name,description,price,price_type").eq("active", true).order("sort").order("name");
@@ -511,7 +529,10 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       .gte("starts_at", localToUtc(today, 0).toISOString()).lt("starts_at", localToUtc(addDays(today, 1), 0).toISOString()).in("status", ACTIVE_LESSON).order("starts_at");
     const { data: todayRentals } = await db.from("rentals").select("id,starts_at,ends_at,status, setup:setups(name), renter:users!rentals_renter_id_fkey(first_name,last_name,username)")
       .gte("starts_at", localToUtc(today, 0).toISOString()).lt("starts_at", localToUtc(addDays(today, 1), 0).toISOString()).in("status", ["hold", "pending", "confirmed"]).order("starts_at");
+    const { data: withReq } = await db.from("rentals").select("requests").in("status", ["hold", "pending", "confirmed"]).gte("ends_at", new Date().toISOString());
+    const rentalRequests = (withReq ?? []).reduce((n: number, r: any) => n + (Array.isArray(r.requests) ? r.requests.filter((x: any) => x.status === "pending").length : 0), 0);
     return {
+      rental_requests: rentalRequests,
       new_leads: await c("leads", (q) => q.eq("status", "new")),
       pending_payments: await c("payments", (q) => q.eq("status", "pending")),
       open_equipment: await c("equipment_requests", (q) => q.neq("status", "done")),

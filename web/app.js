@@ -447,7 +447,7 @@ function rentalsHtml(mine, head) {
   const list = (mine || []).filter((r) => !["cancelled", "expired"].includes(r.status));
   if (!list.length) return "";
   return head + list.map((r) => `<div class="card"><div class="row between"><b>Студия · ${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
-      <p class="small muted">${money(r.amount)}${r.note ? " · " + esc(r.note) : ""}</p>
+      <p class="small muted">${r.setup ? esc(r.setup.name) + " · " : ""}${money(r.amount)}${r.note ? " · " + esc(r.note) : ""}</p>
       ${["hold", "pending"].includes(r.status) && r.payment ? payBlock({ ...r.payment }) : ""}
       ${r.status === "confirmed" && new Date(r.ends_at) > new Date(Date.now() - 12 * 3600e3) ? `<div class="row wrap"><button class="btn sm" data-hin="${r.id}">Приёмка</button><button class="btn sm" data-hout="${r.id}">Сдача</button><button class="btn sm ghost" data-eq>Проблема с оборудованием</button></div>` : ""}
       ${["hold", "pending"].includes(r.status) ? `<button class="btn sm danger" data-rc="${r.id}">Отменить бронь</button>` : ""}</div>`).join("");
@@ -486,20 +486,28 @@ async function renderRent() {
   const sc = S.settings.schedule;
   const days = []; for (let i = 0, d = localDate(); days.length < 9 && i < 40; i++, d = addDays(d, 1)) if (sc.rental_days.includes(wd(d))) days.push(d);
   S.sub.rentDay ||= days[0];
+  const setups = S.info.setups || [];
+  if (!setups.some((x) => x.id === S.sub.rentSetup)) S.sub.rentSetup = setups[0] && setups[0].id;
   const segPos = saveSegs();
   const mine = await api("my_rentals").catch(() => []);
   $app.innerHTML = `${S.role === "student" ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← ${S.sub.rentBack === "sched" ? "Расписание" : "Витрина"}</button>` : ""}<h1>Аренда студии</h1>
     <p class="muted small">Пт–Вс, почасово. Минимум ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
+    <label>Сетап</label>
+    ${setups.length ? `<div class="seg">${setups.map((x) => `<button data-su="${x.id}" class="${x.id === S.sub.rentSetup ? "on" : ""}">${esc(x.name)}</button>`).join("")}</div>
+      ${(() => { const cur = setups.find((x) => x.id === S.sub.rentSetup); return cur && cur.description ? `<p class="small muted">${esc(cur.description)}</p>` : ""; })()}` : `<p class="muted">Сетапы ещё не добавлены.</p>`}
+    <label>День</label>
     <div class="seg">${days.map((d) => `<button data-d="${d}" class="${d === S.sub.rentDay ? "on" : ""}">${WD[wd(d)]} ${fdate(d).slice(0, 5)}</button>`).join("")}</div>
     <div id="grid" class="muted">Загрузка…</div>
     <div id="form"></div>
     ${S.role === "student" ? "" : rentalsHtml(mine, "<h2>Мои брони</h2>")}`;
   $app.querySelectorAll("[data-d]").forEach((b) => b.onclick = () => { S.sub.rentDay = b.dataset.d; renderRent(); });
+  $app.querySelectorAll("[data-su]").forEach((b) => b.onclick = () => { S.sub.rentSetup = b.dataset.su; renderRent(); });
   restoreSegs(segPos);
   const bk = q($app, "#back"); if (bk) bk.onclick = () => { S.tab = S.sub.rentBack === "sched" ? "sched" : "shop"; S.sub.rentBack = null; render(); };
   bindRentals($app, mine, renderRent);
   if (!S.sub.rentDay) { q($app, "#grid").textContent = "Нет дней аренды"; return; }
-  const sl = await api("rental_slots", { date: S.sub.rentDay });
+  if (!S.sub.rentSetup) { q($app, "#grid").textContent = ""; return; }
+  const sl = await api("rental_slots", { date: S.sub.rentDay, setup_id: S.sub.rentSetup });
   let start = null, hours = sc.min_rental_hours;
   const draw = () => {
     q($app, "#grid").innerHTML = `<div class="slots">${sl.hours.map((h) => {
@@ -519,7 +527,7 @@ async function renderRent() {
     q($app, "#p").onclick = () => { hours += 1; draw(); };
     q($app, "#book").onclick = async () => {
       if (!(await ensureOffer())) return;
-      const r = await run(() => api("rental_create", { date: S.sub.rentDay, start_hour: start, hours, note: val($app, "#note") }));
+      const r = await run(() => api("rental_create", { date: S.sub.rentDay, setup_id: S.sub.rentSetup, start_hour: start, hours, note: val($app, "#note") }));
       sheet(`<h2>Бронь создана</h2><p>${fdt(r.rental.starts_at)} – ${ftime(r.rental.ends_at)}</p><p class="small muted">Загрузите чек в течение ${sc.hold_minutes} мин, иначе бронь снимется.</p>${payBlock(r.payment)}`, (el) => bindPay(el, renderRent));
       renderRent();
     };
@@ -578,7 +586,9 @@ async function renderTeacher() {
   const byDay = {}; for (const l of upcoming) (byDay[fday(l.starts_at)] ||= []).push(l);
   const lessonCard = (l) => `<div class="card tap" data-l="${l.id}"><div class="row between"><b>${ftime(l.starts_at)}</b>${chip(l.status)}</div>
     <p>${esc(uname(l.student))}${ulink(l.student)}</p><p class="small muted">${l.setup ? esc(l.setup.name) : ""}</p></div>`;
+  const mySetup = (S.info.setups || []).find((x) => d.teacher && x.id === d.teacher.setup_id);
   $app.innerHTML = `<h1>Кабинет преподавателя</h1>
+    <div class="card row between"><div><span class="small muted">Мой сетап</span><br><b>${mySetup ? esc(mySetup.name) : "не выбран"}</b></div><button class="btn sm ${mySetup ? "ghost" : "primary"}" id="setup">${mySetup ? "Изменить" : "Выбрать"}</button></div>
     <div class="grid2"><div class="stat"><span class="muted small">Уроков в этом месяце</span><b>${d.month_lessons}</b></div>
     <div class="stat"><span class="muted small">К выплате</span><b>${money(d.month_payout)}</b></div></div>
     ${toMark.length ? `<h2>Отметьте прошедшие</h2>${toMark.map((l) => `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}</b></div><p>${esc(uname(l.student))}</p>
@@ -591,6 +601,13 @@ async function renderTeacher() {
     <button class="btn ghost" id="av">Мои окна для переносов</button>`;
   $app.querySelectorAll("[data-mark]").forEach((b) => b.onclick = async () => { await run(() => api("lesson_mark", { lesson_id: b.dataset.mark, status: b.dataset.s }), "Отмечено"); renderTeacher(); });
   $app.querySelectorAll("[data-l]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); lessonSheet(ls.find((x) => x.id === b.dataset.l)); });
+  q($app, "#setup").onclick = () => {
+    const list = S.info.setups || [];
+    sheet(`<h2>Мой сетап</h2><p class="small muted">На нём будут проходить новые уроки. Уже назначенные уроки остаются на прежнем сетапе.</p>
+      ${list.map((x) => `<button class="btn ${d.teacher && x.id === d.teacher.setup_id ? "primary" : ""}" data-ms="${x.id}" style="text-align:left"><b>${esc(x.name)}</b>${x.description ? `<br><span class="small" style="opacity:.7">${esc(x.description)}</span>` : ""}</button>`).join("") || `<p class="muted">Сетапы ещё не добавлены администратором.</p>`}`, (el) => {
+      el.querySelectorAll("[data-ms]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_set_setup", { setup_id: b.dataset.ms }), "Сетап выбран"); closeSheet(); renderTeacher(); });
+    });
+  };
   q($app, "#hin").onclick = () => handoverSheet("checkin", {});
   q($app, "#hout").onclick = () => handoverSheet("checkout", {});
   q($app, "#eq").onclick = equipmentSheet;
@@ -649,7 +666,7 @@ async function aDash(box) {
     <button class="btn primary" id="new">+ Записать на урок</button>
     <h2>Сегодня</h2>
     ${(d.today_lessons || []).map((l) => `<div class="card"><div class="row between"><b>${ftime(l.starts_at)}</b>${chip(l.status)}</div><p>${esc(uname(l.student))} → ${esc(l.teacher && l.teacher.display_name)}</p><p class="small muted">${l.setup ? esc(l.setup.name) : ""}</p></div>`).join("")}
-    ${(d.today_rentals || []).map((r) => `<div class="card"><div class="row between"><b>Аренда ${ftime(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div><p>${esc(uname(r.renter))}</p></div>`).join("")}
+    ${(d.today_rentals || []).map((r) => `<div class="card"><div class="row between"><b>Аренда ${ftime(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div><p>${esc(uname(r.renter))}${r.setup ? ` <span class="small muted">· ${esc(r.setup.name)}</span>` : ""}</p></div>`).join("")}
     ${!(d.today_lessons || []).length && !(d.today_rentals || []).length ? `<p class="muted">Сегодня пусто.</p>` : ""}`;
   box.querySelectorAll("[data-go]").forEach((b) => b.onclick = () => { S.sub.admin = b.dataset.go; renderAdmin(); });
   q(box, "#new").onclick = () => enrollSheet({});
@@ -763,7 +780,7 @@ async function aSched(box) {
     const rs = (d.rentals || []).filter((r) => localDate(new Date(r.starts_at)) === day);
     html += `<div class="day-head">${WD[wd(day)]} ${fdate(day).slice(0, 5)}</div>`;
     html += ls.map((l) => `<div class="list-item"><b>${ftime(l.starts_at)}</b> ${esc(uname(l.student))} · ${esc(l.teacher && l.teacher.display_name)} <span class="small muted">${l.setup ? esc(l.setup.name) : ""}</span> ${chip(l.status)}</div>`).join("");
-    html += rs.map((r) => `<div class="list-item"><b>${ftime(r.starts_at)}–${ftime(r.ends_at)}</b> Аренда · ${esc(uname(r.renter))} ${chip(r.status)}</div>`).join("");
+    html += rs.map((r) => `<div class="list-item"><b>${ftime(r.starts_at)}–${ftime(r.ends_at)}</b> Аренда · ${esc(uname(r.renter))} <span class="small muted">${r.setup ? esc(r.setup.name) : ""}</span> ${chip(r.status)}</div>`).join("");
     if (!ls.length && !rs.length) html += `<p class="small muted">—</p>`;
   }
   box.innerHTML = html;
@@ -773,7 +790,7 @@ async function aSched(box) {
 async function aRentals(box) {
   const list = await api("rentals_list");
   box.innerHTML = list.map((r) => `<div class="card"><div class="row between"><b>${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
-    <p>${esc(uname(r.renter))}${ulink(r.renter)} · ${money(r.amount)} · оплата: ${chip(r.payment ? r.payment.status : "—")}</p>${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ""}
+    <p>${esc(uname(r.renter))}${ulink(r.renter)}${r.setup ? " · " + esc(r.setup.name) : ""} · ${money(r.amount)} · оплата: ${chip(r.payment ? r.payment.status : "—")}</p>${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ""}
     <button class="btn sm danger" data-x="${r.id}">Отменить</button></div>`).join("") || `<p class="muted">Броней нет</p>`;
   box.querySelectorAll("[data-x]").forEach((b) => {
     const r = list.find((x) => x.id === b.dataset.x);
@@ -875,7 +892,7 @@ async function aPeople(box) {
       <label>Стиль</label><input data-f="style" value="${esc(t.style || "")}" placeholder="House, Techno…">
       <label>О себе</label><textarea data-f="bio">${esc(t.bio || "")}</textarea>
       <label>Ссылки на миксы (через пробел)</label><input data-f="mix_links" value="${esc(t.mix_links || "")}">
-      <label>Сетап</label><select data-f="setup_id"><option value="">—</option>${setups.map((s) => `<option value="${s.id}" ${s.id === t.setup_id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+      <p class="small muted" style="margin-top:10px">Сетап: <b>${esc((setups.find((s) => s.id === t.setup_id) || {}).name || "не выбран")}</b> — выбирает преподаватель в своём кабинете.</p>
       ${S.role === "owner" ? `<label>Ставка за урок, ₸</label><input data-f="rate_per_lesson" type="number" value="${t.rate_per_lesson}">` : ""}
       <label class="check"><input type="checkbox" data-f="active" ${t.active ? "checked" : ""}> Показывать и записывать</label>
       <button class="btn sm primary" data-save>Сохранить</button></div>`).join("");

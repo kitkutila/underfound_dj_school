@@ -25,7 +25,7 @@ async function busyIn(fromIso: string, toIso: string) {
   const now = Date.now();
   const { data: lessons } = await db.from("lessons").select("id,teacher_id,setup_id,starts_at,status,hold_expires_at")
     .gte("starts_at", new Date(new Date(fromIso).getTime() - 6 * 3600_000).toISOString()).lt("starts_at", toIso).in("status", ACTIVE_LESSON);
-  const { data: rentals } = await db.from("rentals").select("id,starts_at,ends_at,status,hold_expires_at")
+  const { data: rentals } = await db.from("rentals").select("id,setup_id,starts_at,ends_at,status,hold_expires_at")
     .lt("starts_at", toIso).gt("ends_at", fromIso).in("status", ["hold", "pending", "confirmed"]);
   const alive = (x: any) => !(x.status === "hold" && x.hold_expires_at && new Date(x.hold_expires_at).getTime() < now);
   return { lessons: (lessons ?? []).filter(alive), rentals: (rentals ?? []).filter(alive) };
@@ -43,6 +43,7 @@ function lessonFree(s: any, busy: any, teacherId: string, setupId: string | null
     if (setupId && l.setup_id === setupId) return false;
   }
   for (const r of busy.rentals) {
+    if (r.setup_id && setupId && r.setup_id !== setupId) continue; // аренда другого сетапа не мешает
     if (overlap(a1, a2, new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime())) return false;
   }
   return true;
@@ -216,13 +217,15 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const date: string = p.date;
     if (!s.schedule.rental_days.includes(weekdayOf(date))) fail("В этот день аренды нет");
     const from = localToUtc(date, 0).toISOString(), to = localToUtc(addDays(date, 1), 0).toISOString();
+    const sid: string = p.setup_id;
+    if (!sid) fail("Выберите сетап");
     const busy = await busyIn(from, to);
     const slotMs = s.schedule.slot_minutes * 60_000;
     const hours = [];
     for (let h = s.schedule.open_hour; h < s.schedule.close_hour; h++) {
       const a1 = localToUtc(date, h).getTime(), a2 = a1 + 3600_000;
-      const taken = busy.rentals.some((r: any) => overlap(a1, a2, new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
-        || busy.lessons.some((l: any) => overlap(a1, a2, new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
+      const taken = busy.rentals.some((r: any) => (!r.setup_id || r.setup_id === sid) && overlap(a1, a2, new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
+        || busy.lessons.some((l: any) => l.setup_id === sid && overlap(a1, a2, new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
       hours.push({ hour: h, free: !taken && a1 > Date.now() });
     }
     return { date, hours, rental_hour: s.prices.rental_hour, min_hours: s.schedule.min_rental_hours };
@@ -234,21 +237,24 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (h < s.schedule.open_hour || h + n > s.schedule.close_hour) fail("Вне часов работы студии");
     const start = localToUtc(date, h), end = localToUtc(date, h + n);
     if (start.getTime() < Date.now()) fail("Это время уже прошло");
+    const { data: setup } = await db.from("setups").select("id").eq("id", p.setup_id || "00000000-0000-0000-0000-000000000000").eq("active", true).maybeSingle();
+    if (!setup) fail("Выберите сетап");
+    const sid = setup!.id;
     const busy = await busyIn(start.toISOString(), end.toISOString());
     const slotMs = s.schedule.slot_minutes * 60_000;
-    const conflict = busy.rentals.some((r: any) => overlap(start.getTime(), end.getTime(), new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
-      || busy.lessons.some((l: any) => overlap(start.getTime(), end.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
+    const conflict = busy.rentals.some((r: any) => (!r.setup_id || r.setup_id === sid) && overlap(start.getTime(), end.getTime(), new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
+      || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), end.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
     if (conflict) fail("Это время уже занято");
     const amount = price(s, "rental", n);
     const holdUntil = new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString();
-    const { data: rental, error } = await db.from("rentals").insert({ renter_id: user.id, starts_at: start.toISOString(), ends_at: end.toISOString(), amount, note: p.note || null, hold_expires_at: holdUntil }).select("*").single();
+    const { data: rental, error } = await db.from("rentals").insert({ renter_id: user.id, setup_id: sid, starts_at: start.toISOString(), ends_at: end.toISOString(), amount, note: p.note || null, hold_expires_at: holdUntil }).select("*").single();
     if (error) throw error;
     const pay = await createPayment(user.id, "rental", amount, rental.id);
     await db.from("rentals").update({ payment_id: pay.id }).eq("id", rental.id);
     return { rental: { ...rental, payment_id: pay.id }, payment: pay };
   },
   async my_rentals({ user }) {
-    const { data } = await db.from("rentals").select("*, payment:payments!rentals_payment_id_fkey(id,status,amount,reject_reason)").eq("renter_id", user.id).order("starts_at", { ascending: false }).limit(30);
+    const { data } = await db.from("rentals").select("*, setup:setups(name), payment:payments!rentals_payment_id_fkey(id,status,amount,reject_reason)").eq("renter_id", user.id).order("starts_at", { ascending: false }).limit(30);
     return data;
   },
   async rental_cancel({ user, p }) {
@@ -423,6 +429,13 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (l.subscription_id) await maybeFinishSub(l.subscription_id);
     return { ok: true };
   },
+  async teacher_set_setup({ user, p }) {
+    need(user, "teacher");
+    const { data: st } = await db.from("setups").select("id,name").eq("id", p.setup_id).eq("active", true).maybeSingle();
+    if (!st) fail("Сетап не найден");
+    await db.from("teachers").update({ setup_id: st!.id }).eq("user_id", user.id);
+    return { ok: true, setup: st };
+  },
   async availability_set({ user, p }) {
     need(user, "teacher");
     await db.from("teacher_availability").delete().eq("teacher_id", user.id);
@@ -464,7 +477,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const today = local(new Date()).date;
     const { data: todayLessons } = await db.from("lessons").select("id,starts_at,status, student:users!lessons_student_id_fkey(first_name,last_name,username), teacher:teachers(display_name), setup:setups(name)")
       .gte("starts_at", localToUtc(today, 0).toISOString()).lt("starts_at", localToUtc(addDays(today, 1), 0).toISOString()).in("status", ACTIVE_LESSON).order("starts_at");
-    const { data: todayRentals } = await db.from("rentals").select("id,starts_at,ends_at,status, renter:users!rentals_renter_id_fkey(first_name,last_name,username)")
+    const { data: todayRentals } = await db.from("rentals").select("id,starts_at,ends_at,status, setup:setups(name), renter:users!rentals_renter_id_fkey(first_name,last_name,username)")
       .gte("starts_at", localToUtc(today, 0).toISOString()).lt("starts_at", localToUtc(addDays(today, 1), 0).toISOString()).in("status", ["hold", "pending", "confirmed"]).order("starts_at");
     return {
       new_leads: await c("leads", (q) => q.eq("status", "new")),
@@ -540,7 +553,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async teacher_upsert({ user, p }) {
     need(user, "admin", "owner");
     const patch: Record<string, unknown> = { user_id: p.user_id };
-    for (const k of ["display_name", "bio", "style", "mix_links", "setup_id", "active"]) if (p[k] !== undefined) patch[k] = p[k] === "" ? null : p[k];
+    for (const k of ["display_name", "bio", "style", "mix_links", "active"]) if (p[k] !== undefined) patch[k] = p[k] === "" ? null : p[k];
     if (p.rate_per_lesson !== undefined) { if (!has(user, "owner")) fail("Ставку меняет владелец", 403); patch.rate_per_lesson = Number(p.rate_per_lesson); }
     await db.from("teachers").upsert(patch); return { ok: true };
   },
@@ -680,9 +693,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       .gte("starts_at", from).lt("starts_at", to).in("status", ACTIVE_LESSON).order("starts_at");
     if (!isStaff(user)) lq = lq.eq("teacher_id", user.id);
     const { data: lessons } = await lq;
-    const { data: rentals } = await db.from("rentals").select("*, renter:users!rentals_renter_id_fkey(first_name,last_name,username)")
+    const { data: rentals } = await db.from("rentals").select("*, setup:setups(name), renter:users!rentals_renter_id_fkey(first_name,last_name,username)")
       .gte("starts_at", from).lt("starts_at", to).in("status", ["hold", "pending", "confirmed"]).order("starts_at");
-    return { lessons, rentals: isStaff(user) ? rentals : (rentals ?? []).map((r: any) => ({ id: r.id, starts_at: r.starts_at, ends_at: r.ends_at, status: r.status })) };
+    return { lessons, rentals: isStaff(user) ? rentals : (rentals ?? []).map((r: any) => ({ id: r.id, starts_at: r.starts_at, ends_at: r.ends_at, status: r.status, setup: r.setup })) };
   },
   async payments_list({ user, p }) {
     need(user, "admin", "owner");
@@ -731,7 +744,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async rentals_list({ user }) {
     need(user, "admin", "owner");
-    const { data } = await db.from("rentals").select("*, renter:users!rentals_renter_id_fkey(first_name,last_name,username,phone), payment:payments!rentals_payment_id_fkey(status)")
+    const { data } = await db.from("rentals").select("*, setup:setups(name), renter:users!rentals_renter_id_fkey(first_name,last_name,username,phone), payment:payments!rentals_payment_id_fkey(status)")
       .gte("starts_at", new Date(Date.now() - 14 * 86400_000).toISOString()).in("status", ["hold", "pending", "confirmed"]).order("starts_at").limit(200);
     return data;
   },

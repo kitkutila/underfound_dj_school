@@ -502,7 +502,7 @@ async function renderRent() {
   S.sub.rentExtras = S.sub.rentExtras.filter((id) => extras.some((x) => x.id === id));
   const cur = setups.find((x) => x.id === S.sub.rentSetup);
   $app.innerHTML = `${S.role === "student" ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← ${S.sub.rentBack === "sched" ? "Расписание" : "Витрина"}</button>` : ""}<h1>Аренда студии</h1>
-    <p class="muted small">Пт–Вс, почасово. Минимум ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
+    <p class="muted small">Пт–Вс, почасово. От ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. Первый час — ${60 - (sc.rental_buffer_minutes ?? 10)} мин, дальше по 60: последние ${sc.rental_buffer_minutes ?? 10} мин — запас на подготовку к следующей аренде. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
     <label>1. День</label>
     <div class="seg">${days.map((d) => `<button data-d="${d}" class="${d === S.sub.rentDay ? "on" : ""}">${WD[wd(d)]} ${fdate(d).slice(0, 5)}</button>`).join("")}</div>
     <label>2. Сетап</label>
@@ -524,6 +524,9 @@ async function renderRent() {
   const sl = await api("rental_slots", { date: S.sub.rentDay, setup_id: S.sub.rentSetup });
   S.sub.rentWish ||= [];
   let a = null, b = null; // выбранные часы: с a по b включительно
+  const buf = sl.buffer_min ?? 10;
+  const hm = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+  const durTxt = (min) => (min < 60 ? `${min} мин` : `${Math.floor(min / 60)} ч${min % 60 ? ` ${min % 60} мин` : ""}`);
   const slotFree = (h) => { const x = sl.hours.find((s) => s.hour === h); return !!(x && x.free); };
   const allFree = (from, to) => { for (let h = from; h <= to; h++) if (!slotFree(h)) return false; return true; };
   const tapHour = (h) => {
@@ -552,11 +555,12 @@ async function renderRent() {
     const enough = hours >= sl.min_hours;
     const wish = S.sub.rentWish;
     q($app, "#form").innerHTML = a == null ? `<p class="small muted">Нажмите на нужные часы: каждая кнопка — 1 час. Сумма посчитается сама.</p>` : `<div class="card">
-      <div class="row between"><b>${String(a).padStart(2, "0")}:00 – ${String(b + 1).padStart(2, "0")}:00</b><span class="muted">${hours} ч</span></div>
+      <div class="row between"><b>${String(a).padStart(2, "0")}:00 – ${hm((b + 1) * 60 - buf)}</b><span class="muted">${durTxt(hours * 60 - buf)}</span></div>
       <div class="row between small" style="margin-top:6px"><span class="muted">Студия, ${hours} ч × ${money(sl.rental_hour)}</span><span>${money(hours * sl.rental_hour)}</span></div>
       ${ex ? `<div class="row between small"><span class="muted">Доп. оборудование</span><span>${money(ex)}</span></div>` : ""}
       <div class="row between" style="margin-top:6px"><b>Итого</b><b>${money(hours * sl.rental_hour + ex)}</b></div>
       ${enough ? "" : `<p class="small" style="color:var(--danger)">Минимум ${sl.min_hours} ч — выберите ещё ${sl.min_hours - hours} ч</p>`}
+      ${buf ? `<p class="small muted">Оплата за полные часы. Студия ваша до ${hm((b + 1) * 60 - buf)}: последние ${buf} мин нужны, чтобы подготовить её к следующей аренде.</p>` : ""}
       <label>Дополнительно</label>
       <p class="small muted">Нужно что-то ещё? Добавьте позиции — админ ответит, есть ли они.</p>
       ${wish.map((t, i) => `<div class="list-item row between"><span>${esc(t)}</span><button class="btn sm ghost" data-wd="${i}">✕</button></div>`).join("")}
@@ -1101,7 +1105,7 @@ async function aOwner(box) {
       ${[["lesson", "Урок (база для пробного и доплат)"], ["subscription", "Абонемент 8 уроков"], ["trial_pct", "Пробный, % от урока"], ["transfer_fee_pct", "Доплата за 2-й перенос, %"], ["rental_hour", "Аренда, час"], ["weekend_lesson", "Урок в Пт–Вс"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.prices[k]}">`).join("")}
       <button class="btn primary" data-save="prices">Сохранить цены</button></div>
     <div class="card" id="sc"><h3>Расписание</h3>
-      ${[["open_hour", "Открытие, час"], ["close_hour", "Закрытие, час"], ["min_rental_hours", "Мин. аренда, ч"], ["hold_minutes", "Бронь до чека, мин"], ["transfer_notice_hours", "Перенос не позже чем за, ч"], ["subscription_days", "Срок абонемента, дней"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.schedule[k]}">`).join("")}
+      ${[["open_hour", "Открытие, час"], ["close_hour", "Закрытие, час"], ["min_rental_hours", "Мин. аренда, ч"], ["rental_buffer_minutes", "Запас после аренды, мин"], ["hold_minutes", "Бронь до чека, мин"], ["transfer_notice_hours", "Перенос не позже чем за, ч"], ["subscription_days", "Срок абонемента, дней"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.schedule[k]}">`).join("")}
       <button class="btn primary" data-save="schedule">Сохранить расписание</button></div>
     <div class="card" id="sch"><h3>О школе</h3>
       <label>Название</label><input data-k="name" value="${esc(st.school.name)}"><label>Описание</label><textarea data-k="about">${esc(st.school.about)}</textarea>

@@ -21,14 +21,20 @@ function startHours(s: any): number[] {
   for (let h = sc.open_hour; h + step <= sc.close_hour; h += step) out.push(h);
   return out;
 }
+// Запас после аренды (мин): последние минуты брони уходят на подготовку к следующей аренде
+const rentalBufMs = (sched: any) => (Number(sched?.rental_buffer_minutes ?? 10) || 0) * 60_000;
 async function busyIn(fromIso: string, toIso: string) {
   const now = Date.now();
+  const { data: schRow } = await db.from("settings").select("value").eq("key", "schedule").maybeSingle();
+  const buf = rentalBufMs(schRow?.value);
   const { data: lessons } = await db.from("lessons").select("id,teacher_id,setup_id,starts_at,status,hold_expires_at")
     .gte("starts_at", new Date(new Date(fromIso).getTime() - 6 * 3600_000).toISOString()).lt("starts_at", toIso).in("status", ACTIVE_LESSON);
   const { data: rentals } = await db.from("rentals").select("id,setup_id,starts_at,ends_at,status,hold_expires_at")
-    .lt("starts_at", toIso).gt("ends_at", fromIso).in("status", ["hold", "pending", "confirmed"]);
+    .lt("starts_at", toIso).gt("ends_at", new Date(new Date(fromIso).getTime() - buf).toISOString()).in("status", ["hold", "pending", "confirmed"]);
   const alive = (x: any) => !(x.status === "hold" && x.hold_expires_at && new Date(x.hold_expires_at).getTime() < now);
-  return { lessons: (lessons ?? []).filter(alive), rentals: (rentals ?? []).filter(alive) };
+  // занятость аренды = до конца брони + запас на подготовку
+  const rentalsBusy = (rentals ?? []).filter(alive).map((r: any) => ({ ...r, ends_at: new Date(new Date(r.ends_at).getTime() + buf).toISOString() }));
+  return { lessons: (lessons ?? []).filter(alive), rentals: rentalsBusy };
 }
 const overlap = (a1: number, a2: number, b1: number, b2: number) => a1 < b2 && b1 < a2;
 
@@ -228,22 +234,24 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
         || busy.lessons.some((l: any) => l.setup_id === sid && overlap(a1, a2, new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
       hours.push({ hour: h, free: !taken && a1 > Date.now() });
     }
-    return { date, hours, rental_hour: s.prices.rental_hour, min_hours: s.schedule.min_rental_hours };
+    return { date, hours, rental_hour: s.prices.rental_hour, min_hours: s.schedule.min_rental_hours, buffer_min: Math.round(rentalBufMs(s.schedule) / 60_000) };
   },
   async rental_create({ user, s, p }) {
     const date: string = p.date; const h = Number(p.start_hour); const n = Number(p.hours);
     if (!s.schedule.rental_days.includes(weekdayOf(date))) fail("В этот день аренды нет");
+    if (!Number.isInteger(h) || !Number.isInteger(n) || n < 1) fail("Выберите время");
     if (n < s.schedule.min_rental_hours) fail(`Минимум ${s.schedule.min_rental_hours} ч`);
     if (h < s.schedule.open_hour || h + n > s.schedule.close_hour) fail("Вне часов работы студии");
-    const start = localToUtc(date, h), end = localToUtc(date, h + n);
+    // Бронь занимает n полных часов, но первый час считается за (60 − запас) мин: конец брони на запас раньше, запас остаётся занятым
+    const start = localToUtc(date, h), blockEnd = localToUtc(date, h + n), end = new Date(blockEnd.getTime() - rentalBufMs(s.schedule));
     if (start.getTime() < Date.now()) fail("Это время уже прошло");
     const { data: setup } = await db.from("setups").select("id").eq("id", p.setup_id || "00000000-0000-0000-0000-000000000000").eq("active", true).maybeSingle();
     if (!setup) fail("Выберите сетап");
     const sid = setup!.id;
-    const busy = await busyIn(start.toISOString(), end.toISOString());
+    const busy = await busyIn(start.toISOString(), blockEnd.toISOString());
     const slotMs = s.schedule.slot_minutes * 60_000;
-    const conflict = busy.rentals.some((r: any) => (!r.setup_id || r.setup_id === sid) && overlap(start.getTime(), end.getTime(), new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
-      || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), end.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
+    const conflict = busy.rentals.some((r: any) => (!r.setup_id || r.setup_id === sid) && overlap(start.getTime(), blockEnd.getTime(), new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
+      || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
     if (conflict) fail("Это время уже занято");
     // Доп. оборудование
     const extraIds: string[] = Array.isArray(p.extras) ? p.extras : [];

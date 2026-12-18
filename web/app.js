@@ -23,7 +23,22 @@ const has = (...r) => S.me && r.some((x) => S.me.roles.includes(x));
 const ROLE_ORDER = ["owner", "admin", "teacher", "student"];
 const ROLE_NAME = { owner: "Фаундер", admin: "Администратор", teacher: "Преподаватель", student: "Резидент", guest: "Гость" };
 const ROLE_HINT = { owner: "Всё: деньги, настройки, доступы", admin: "Записи, цены, оплаты", teacher: "Мои уроки и резиденты", student: "Расписание, витрина, покупки", guest: "Школа и запись" };
-const myRoles = () => { const r = ROLE_ORDER.filter((x) => S.me.roles.includes(x)); return r.length ? r : ["guest"]; };
+// Роли для входа. У сотрудника без покупок есть вход «Резидент» — он ведёт на окно первой покупки (гость).
+const myRoles = () => {
+  const r = ROLE_ORDER.filter((x) => S.me.roles.includes(x));
+  if (!r.length) return ["guest"];
+  if (!r.includes("student")) r.push("guest");
+  return r;
+};
+const roleLabel = (r) => r === "guest" && myRoles().length > 1 ? "Резидент" : ROLE_NAME[r];
+const roleHint = (r) => r === "guest" && myRoles().length > 1 ? "Пока нет покупок — пробный урок, аренда, сертификат" : ROLE_HINT[r];
+function drawRoleBar() {
+  const bar = document.getElementById("rolebar");
+  if (!S.me || myRoles().length < 2 || !S.role) { bar.className = ""; bar.innerHTML = ""; return; }
+  bar.className = "on";
+  bar.innerHTML = `<span class="small muted">Вы вошли как</span><button id="rb">${roleLabel(S.role)} · сменить ⇄</button>`;
+  bar.querySelector("#rb").onclick = () => { haptic(); rolePicker(); };
+}
 const haptic = (t = "light") => { try { tg.HapticFeedback.impactOccurred(t); } catch (_) {} };
 
 async function api(action, params = {}) {
@@ -152,8 +167,9 @@ function tabsFor() {
 }
 function rolePicker() {
   $tabs.innerHTML = "";
+  const bar = document.getElementById("rolebar"); bar.className = ""; bar.innerHTML = "";
   $app.innerHTML = `<div class="splash" style="min-height:60vh"><div class="logo">UNDER<span>FOUND</span></div><p class="muted">Зайти как</p></div>
-    ${myRoles().map((r) => `<button class="btn ${r === myRoles()[0] ? "primary" : ""}" data-role="${r}" style="text-align:left;padding:14px 16px"><b>${ROLE_NAME[r]}</b><br><span class="small" style="opacity:.7;font-weight:500">${ROLE_HINT[r]}</span></button>`).join("")}`;
+    ${myRoles().map((r) => `<button class="btn ${r === myRoles()[0] ? "primary" : ""}" data-role="${r}" style="text-align:left;padding:14px 16px"><b>${roleLabel(r)}</b><br><span class="small" style="opacity:.7;font-weight:500">${roleHint(r)}</span></button>`).join("")}`;
   $app.querySelectorAll("[data-role]").forEach((b) => b.onclick = () => { haptic(); startRole(b.dataset.role); });
 }
 function startRole(role) {
@@ -166,7 +182,7 @@ function drawTabs() {
   $tabs.querySelectorAll("button").forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; haptic(); render(); window.scrollTo(0, 0); });
 }
 async function render() {
-  drawTabs();
+  drawTabs(); drawRoleBar();
   if (S.tab === "rent" && S.role === "student") $tabs.querySelector(`[data-tab="${S.sub.rentBack === "sched" ? "sched" : "shop"}"]`)?.classList.add("on");
   const fn = { home: renderHome, lessons: renderLessons, sched: renderSchedule, shop: renderShop, rent: renderRent, teacher: renderTeacher, admin: renderAdmin, me: renderMe }[S.tab] || renderHome;
   try { await fn(); bindLinks($app); } catch (e) { $app.innerHTML = `<div class="card">Ошибка: ${esc(e.message)}</div>`; }
@@ -407,8 +423,8 @@ async function transferSheet(lessonId) {
   const o = await run(() => api("transfer_options", { lesson_id: lessonId }));
   const n = S.settings.schedule.transfer_notice_hours;
   if (!o.allowed) {
-    sheet(`<h2>Перенос недоступен</h2><p>${o.late ? `До урока меньше ${n} ч — перенести уже нельзя.` : "Вы уже использовали оба переноса в этом абонементе."}</p>
-      <p class="muted small">Можно отменить урок, но он сгорит.</p><button class="btn ghost" id="x">Понятно</button>`, (el) => q(el, "#x").onclick = closeSheet);
+    sheet(`<h2>Перенос недоступен</h2><p>${o.no_windows ? "Преподаватель ещё не открыл окна для переносов. Напишите администратору — он поможет." : o.late ? `До урока меньше ${n} ч — перенести уже нельзя.` : "Вы уже использовали оба переноса в этом абонементе."}</p>
+      ${o.no_windows ? "" : `<p class="muted small">Можно отменить урок, но он сгорит.</p>`}<button class="btn ghost" id="x">Понятно</button>`, (el) => q(el, "#x").onclick = closeSheet);
     return;
   }
   const byDay = {};
@@ -572,7 +588,7 @@ async function renderTeacher() {
     <h2>Инструменты</h2>
     <div class="grid2"><button class="btn" id="hin">Приёмка кабинета</button><button class="btn" id="hout">Сдача кабинета</button></div>
     <button class="btn" id="eq">Запрос по оборудованию</button>
-    <button class="btn ghost" id="av">Мои дни и часы</button>`;
+    <button class="btn ghost" id="av">Мои окна для переносов</button>`;
   $app.querySelectorAll("[data-mark]").forEach((b) => b.onclick = async () => { await run(() => api("lesson_mark", { lesson_id: b.dataset.mark, status: b.dataset.s }), "Отмечено"); renderTeacher(); });
   $app.querySelectorAll("[data-l]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); lessonSheet(ls.find((x) => x.id === b.dataset.l)); });
   q($app, "#hin").onclick = () => handoverSheet("checkin", {});
@@ -597,7 +613,7 @@ function availabilitySheet(av) {
   const sc = S.settings.schedule;
   const hours = []; for (let h = sc.open_hour; h <= sc.close_hour; h++) hours.push(h);
   const opt = (sel) => hours.map((h) => `<option value="${h}" ${h === sel ? "selected" : ""}>${h}:00</option>`).join("");
-  sheet(`<h2>Мои дни и часы</h2><p class="small muted">Отметьте дни, когда можете преподавать. Если ничего не отмечено — администратор видит вас свободным всегда.</p>
+  sheet(`<h2>Окна для переносов</h2><p class="small muted">Это ваши окна. Резиденты смогут перенести урок только в них, и только если в это время свободны студия и ваш сетап. Пока окон нет, перенос к вам недоступен.</p>
     ${sc.school_days.map((d) => { const a = av.find((x) => x.weekday === d); return `<div class="card"><label class="check"><input type="checkbox" data-wd="${d}" ${a ? "checked" : ""}> <b>${WD[d]}</b></label>
       <div class="grid2"><select data-from="${d}">${opt(a ? a.start_hour : sc.open_hour)}</select><select data-to="${d}">${opt(a ? a.end_hour : sc.close_hour)}</select></div></div>`; }).join("")}
     <button class="btn primary" id="go">Сохранить</button>`, (el) => {
@@ -658,7 +674,7 @@ async function enrollSheet(pre) {
   let student = pre.student || null, hour = null;
   sheet(`<h2>Запись на урок</h2>
     <label>Резидент</label><div id="stu"></div>
-    <label>Что</label><select id="kind"><option value="subscription">Абонемент 8 уроков</option><option value="trial">Пробный урок</option><option value="weekend">Урок в Пт–Вс</option></select>
+    <label>Что</label><select id="kind"><option value="subscription">Абонемент 8 уроков</option><option value="trial">Пробный урок</option><option value="weekend">Доп. урок (только Пт–Вс)</option></select>
     <label>Преподаватель</label><select id="t">${teachers.map((t) => `<option value="${t.user_id}">${esc(t.display_name)}${t.setup ? " · " + esc(t.setup.name) : ""}</option>`).join("")}</select>
     <div id="pairBox"><label>Дни</label><select id="pair"><option value="mon_wed">Пн + Ср</option><option value="tue_thu">Вт + Чт</option></select></div>
     <label id="dl">Начать с</label><input type="date" id="date" value="${localDate()}">
@@ -684,6 +700,7 @@ async function enrollSheet(pre) {
     q(el, "#kind").onchange = syncKind; syncKind();
     q(el, "#find").onclick = async () => {
       const k = val(el, "#kind");
+      if (k === "weekend" && !S.settings.schedule.rental_days.includes(wd(val(el, "#date")))) return toast("Доп. урок можно поставить только в Пт–Вс", true);
       const r = await run(() => api("free_slots", { teacher_id: val(el, "#t"), kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date") }));
       q(el, "#slots").innerHTML = (k === "subscription" ? `<p class="small muted">Даты: ${r.slots[0].dates.map((d) => fdate(d).slice(0, 5)).join(", ")}</p>` : "")
         + `<div class="slots">${r.slots.map((s) => `<button class="slot ${s.ok ? "" : "off"}" data-h="${s.hour}" ${s.ok ? "" : "disabled"} title="${(s.conflicts || []).join(", ")}">${s.hour}:00</button>`).join("")}</div>`;
@@ -1007,11 +1024,11 @@ async function renderMe() {
   const buyer = ["guest", "student"].includes(S.role);
   const [pays, certs, refunds] = buyer ? await Promise.all([api("my_payments"), api("my_certificates"), api("my_refunds")]) : [[], [], []];
   $app.innerHTML = `<h1>${esc(uname(S.me))}</h1>
-    <div class="row wrap">${myRoles().map((r) => `<span class="chip ${r === S.role ? "acc" : ""}">${ROLE_NAME[r]}</span>`).join("")}</div>
+    <div class="row wrap">${myRoles().map((r) => `<span class="chip ${r === S.role ? "acc" : ""}">${roleLabel(r)}</span>`).join("")}</div>
     ${refunds.map((r) => `<div class="card" style="border-color:#3d4d10"><div class="row between"><b>Возврат ${money(r.amount)}</b>${rchip(r.status)}</div>
       ${r.reason ? `<p class="small muted">${esc(r.reason)}</p>` : ""}${r.note ? `<p class="small">${esc(r.note)}</p>` : ""}
       ${r.status === "sent" ? `<p>Мы отправили деньги. Получили?</p><button class="btn primary" data-rc="${r.id}">Да, возврат получил</button>` : `<p class="small muted">Оформляем возврат — сообщим, когда отправим.</p>`}</div>`).join("")}
-    ${myRoles().length > 1 ? `<button class="btn ghost" id="sw">Сменить роль · сейчас ${ROLE_NAME[S.role]}</button>` : ""}
+    ${myRoles().length > 1 ? `<button class="btn ghost" id="sw">Сменить роль · сейчас ${roleLabel(S.role)}</button>` : ""}
     <label>Телефон</label><div class="row"><input id="ph" type="tel" value="${esc(S.me.phone || "")}" placeholder="+7…"><button class="btn sm" id="sv">OK</button></div>
     ${buyer ? `<h2>История покупок</h2>` : ""}${pays.map((p) => `<div class="card"><div class="row between"><span>${p.title ? esc(p.title) : PURPOSE[p.purpose]}</span>${chip(p.status)}</div>
       ${["awaiting_receipt", "rejected"].includes(p.status) ? payBlock(p) : `<p class="small muted">${money(p.amount)} · ${fdt(p.created_at)}</p>`}</div>`).join("") || (buyer ? `<p class="muted">Покупок пока не было</p>` : "")}

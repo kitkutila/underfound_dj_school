@@ -47,9 +47,9 @@ function lessonFree(s: any, busy: any, teacherId: string, setupId: string | null
   }
   return true;
 }
-async function teacherAvailable(teacherId: string, weekday: number, hour: number, s: any) {
+async function teacherAvailable(teacherId: string, weekday: number, hour: number, s: any, strict = false) {
   const { data } = await db.from("teacher_availability").select("*").eq("teacher_id", teacherId);
-  if (!data || data.length === 0) return true; // не задано — доступен всегда
+  if (!data || data.length === 0) return !strict; // окна не заданы: для записи админом — свободен, для переносов — нет
   const end = hour + s.schedule.slot_minutes / 60;
   return data.some((a) => a.weekday === weekday && a.start_hour <= hour && a.end_hour >= end);
 }
@@ -347,6 +347,8 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const late = hoursLeft < s.schedule.transfer_notice_hours;
     const fee = used === 1 ? price(s, "transfer_fee") : 0;
     if (late || used >= 2) return { allowed: false, late, used, notice_hours: s.schedule.transfer_notice_hours, slots: [] };
+    const { count: windows } = await db.from("teacher_availability").select("id", { count: "exact", head: true }).eq("teacher_id", l.teacher_id);
+    if (!windows) return { allowed: false, no_windows: true, used, slots: [] };
     // Ищем слоты до конца абонемента
     const { data: subLessons } = await db.from("lessons").select("starts_at").eq("subscription_id", l.subscription_id).order("starts_at", { ascending: false }).limit(1);
     const today = local(new Date()).date;
@@ -358,7 +360,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       for (const h of startHours(s)) {
         const st = localToUtc(d, h);
         if (st.getTime() < Date.now() + 2 * 3600_000) continue;
-        if (!(await teacherAvailable(l.teacher_id, weekdayOf(d), h, s))) continue;
+        if (!(await teacherAvailable(l.teacher_id, weekdayOf(d), h, s, true))) continue;
         if (lessonFree(s, busy, l.teacher_id, l.setup_id, st, l.id)) slots.push({ starts_at: st.toISOString(), label: fmtDateTime(st) });
       }
     }
@@ -366,7 +368,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async transfer_do({ user, s, p }) {
     const opt: any = await actions.transfer_options({ user, s, p });
-    if (!opt.allowed) fail(opt.late ? `Перенос возможен не позже чем за ${s.schedule.transfer_notice_hours} ч до урока` : "Лимит переносов исчерпан");
+    if (!opt.allowed) fail(opt.no_windows ? "Преподаватель ещё не открыл окна для переносов" : opt.late ? `Перенос возможен не позже чем за ${s.schedule.transfer_notice_hours} ч до урока` : "Лимит переносов исчерпан");
     if (!opt.slots.some((x: any) => x.starts_at === p.starts_at)) fail("Этот слот уже занят, выберите другой");
     const { data: l } = await db.from("lessons").select("*").eq("id", p.lesson_id).single();
     const st = new Date(p.starts_at);
@@ -607,6 +609,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async weekend_lesson_create({ user, s, p }) {
     need(user, "admin", "owner");
+    if (!s.schedule.rental_days.includes(weekdayOf(p.date))) fail("Доп. урок можно поставить только в Пт–Вс");
     const { data: t } = await db.from("teachers").select("*").eq("user_id", p.teacher_id).single();
     const st = localToUtc(p.date, Number(p.start_hour));
     const busy = await busyIn(localToUtc(p.date, 0).toISOString(), localToUtc(addDays(p.date, 1), 0).toISOString());

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Собирает серверную функцию для деплоя. index.ts собирается отдельно (минификация, влезает в лимит 64 КБ при деплое по ссылке);
-# fin.ts, core.ts, bot.ts, cron.ts, people.ts, auth.ts, indiv.ts, proposals.ts остаются отдельными файлами и вставляются в деплой текстом.
+# fin.ts, core.ts, bot.ts, cron.ts, people.ts, auth.ts, indiv.ts, proposals.ts, serve.ts остаются отдельными файлами и вставляются в деплой текстом.
 set -e
 cd "$(dirname "$0")/../supabase/functions/school"
 mkdir -p ../../../build/school
 npx esbuild index.ts --bundle --minify --charset=utf8 --format=esm --platform=neutral \
-  --external:./core.ts --external:./bot.ts --external:./cron.ts --external:./fin.ts --external:./people.ts --external:./auth.ts --external:./indiv.ts --external:./proposals.ts --external:'npm:*' --outfile=../../../build/school/index.ts
+  --external:./core.ts --external:./bot.ts --external:./cron.ts --external:./fin.ts --external:./people.ts --external:./auth.ts --external:./indiv.ts --external:./proposals.ts --external:./serve.ts --external:'npm:*' --outfile=../../../build/school/index.ts
 sed -i '1i // @ts-nocheck' ../../../build/school/index.ts
-for f in fin core bot cron people auth indiv proposals; do
+for f in fin core bot cron people auth indiv proposals serve; do
   npx esbuild $f.ts --minify --charset=utf8 --format=esm --platform=neutral --outfile=../../../build/school/$f.ts
   sed -i '1i // @ts-nocheck' ../../../build/school/$f.ts
 done
-echo "Готово: build/school/{index,fin,core,bot,cron,people,auth,indiv,proposals}.ts"
+echo "Готово: build/school/{index,fin,core,bot,cron,people,auth,indiv,proposals,serve}.ts"

@@ -190,7 +190,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async my_payments({ user }) {
     const { data } = await db.from("payments").select("*").eq("user_id", user.id).order("created_at", { ascending: false }).limit(50);
-    return data;
+    const ids = (data ?? []).filter((x: any) => x.purpose === "product").map((x: any) => x.ref_id);
+    const { data: prs } = ids.length ? await db.from("products").select("id,title").in("id", ids) : { data: [] };
+    return (data ?? []).map((x: any) => ({ ...x, title: (prs ?? []).find((p: any) => p.id === x.ref_id)?.title ?? null }));
   },
   async payment_upload({ user, s, p }) {
     if ((user.offer_version ?? 0) < s.offer.version) fail("Сначала примите оферту");
@@ -276,6 +278,18 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async my_certificates({ user }) {
     const { data } = await db.from("certificates").select("*").eq("buyer_id", user.id).order("created_at", { ascending: false });
     return data;
+  },
+  async products_list() {
+    const { data } = await db.from("products").select("*").eq("active", true).order("category").order("sort");
+    return data;
+  },
+  async product_buy({ user, p }) {
+    const { data: pr } = await db.from("products").select("*").eq("id", p.id).eq("active", true).maybeSingle();
+    if (!pr) fail("Товар не найден");
+    const qty = Math.max(1, Math.min(20, Number(p.qty) || 1));
+    const pay = await createPayment(user.id, "product", pr.price * qty, pr.id);
+    await notifyStaff(`🛍 Заказ: <b>${esc(pr.title)}</b> × ${qty} = ${(pr.price * qty).toLocaleString("ru-RU")} ₸\n${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nОжидаем оплату.`);
+    return { payment: pay };
   },
   async cert_view({ user, p }) {
     const c = await certPublic(p.code);
@@ -700,6 +714,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     } else if (pay.purpose === "rental") {
       const { data: r } = await db.from("rentals").update({ status: "confirmed", hold_expires_at: null }).eq("id", pay.ref_id).select("*").single();
       msg += ` Бронь студии ${fmtDateTime(r.starts_at)} подтверждена.`;
+    } else if (pay.purpose === "product") {
+      const { data: pr } = await db.from("products").select("title").eq("id", pay.ref_id).maybeSingle();
+      msg += ` Заказ «${esc(pr?.title ?? "товар")}» подтверждён — заберите его в студии.`;
     } else if (pay.purpose === "certificate") {
       const code = genCode();
       const exp = addDays(local(new Date()).date, 180);
@@ -772,7 +789,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data: pays } = await db.from("payments").select("purpose,amount").eq("status", "approved").gte("reviewed_at", from).lt("reviewed_at", to);
     const revenue: Record<string, number> = {};
     for (const x of pays ?? []) revenue[x.purpose] = (revenue[x.purpose] ?? 0) + x.amount;
-    const school = ["trial", "subscription", "transfer_fee", "weekend_lesson", "certificate"].reduce((a, k) => a + (revenue[k] ?? 0), 0);
+    const school = ["trial", "subscription", "transfer_fee", "weekend_lesson", "certificate", "product"].reduce((a, k) => a + (revenue[k] ?? 0), 0);
     const { data: teachers } = await db.from("teachers").select("user_id,display_name,rate_per_lesson");
     const { data: ls } = await db.from("lessons").select("teacher_id,setup_id,status").gte("starts_at", from).lt("starts_at", to);
     const payouts = (teachers ?? []).map((t: any) => {

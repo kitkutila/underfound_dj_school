@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="75%"><stop offset="0" stop-color="#fff4f6"/><stop offset="1" stop-color="#f3dfe6"/></radialGradient>
+    <linearGradient id="pet" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff6b8b"/><stop offset="1" stop-color="#c81e4d"/></linearGradient>
+    <linearGradient id="pet2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd1dc"/><stop offset="1" stop-color="#f27a9b"/></linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7efe3"/><stop offset="1" stop-color="#e2d3bd"/></linearGradient>
+  </defs>
+  <rect width="400" height="400" fill="url(#bg)"/>
+  <g stroke="#3f8a3a" stroke-width="7" stroke-linecap="round" fill="none">
+    <path d="M200 300 C198 230 190 180 175 130"/><path d="M200 300 C205 230 222 175 245 128"/><path d="M200 300 C200 220 200 170 205 110"/>
+    <path d="M200 300 C185 240 150 200 130 165"/><path d="M200 300 C215 240 250 205 275 170"/>
+  </g>
+  <g fill="#4f9d45">
+    <path d="M190 280 C150 250 135 210 150 185 C170 215 185 240 196 270Z"/><path d="M210 280 C250 250 268 212 252 186 C232 215 216 242 204 270Z"/>
+  </g>
+  <g>
+    <path d="M150 110 C150 135 162 150 175 150 C188 150 200 135 200 110 C192 120 186 98 175 92 C164 98 158 120 150 110Z" fill="url(#pet)"/>
+    <path d="M220 108 C220 133 232 148 245 148 C258 148 270 133 270 108 C262 118 256 96 245 90 C234 96 228 118 220 108Z" fill="url(#pet2)"/>
+    <path d="M180 88 C180 115 192 130 205 130 C218 130 230 115 230 88 C222 98 216 76 205 70 C194 76 188 98 180 88Z" fill="url(#pet)"/>
+    <path d="M105 145 C105 170 117 185 130 185 C143 185 155 170 155 145 C147 155 141 133 130 127 C119 133 113 155 105 145Z" fill="url(#pet2)"/>
+    <path d="M250 150 C250 175 262 190 275 190 C288 190 300 175 300 150 C292 160 286 138 275 132 C264 138 258 160 250 150Z" fill="url(#pet)"/>
+  </g>
+  <path d="M120 230 L280 230 L240 360 L160 360 Z" fill="url(#paper)" stroke="#cbb79a" stroke-width="2"/>
+  <path d="M136 282 L264 282 L259 298 L141 298 Z" fill="#c81e4d"/><path d="M200 290 L182 276 L182 304 Z M200 290 L218 276 L218 304 Z" fill="#e0436b"/><circle cx="200" cy="290" r="5" fill="#a5163d"/>
+  <text x="200" y="335" text-anchor="middle" font-family="Georgia, serif" font-size="20" fill="#6d5a44" font-style="italic">Jack Jack</text>
+</svg>

@@ -101,7 +101,7 @@ const STATUS = {
   open: ["открыт", "warn"], in_progress: ["в работе", "acc"], redeemed: ["использован", ""],
 };
 const chip = (s) => { const [t, c] = STATUS[s] || [s, ""]; return `<span class="chip ${c}">${esc(t)}</span>`; };
-const PURPOSE = { trial: "Пробный урок", subscription: "Абонемент", transfer_fee: "Доплата за перенос", rental: "Аренда студии", certificate: "Сертификат", weekend_lesson: "Урок Пт–Вс" };
+const PURPOSE = { product: "Покупка", trial: "Пробный урок", subscription: "Абонемент", transfer_fee: "Доплата за перенос", rental: "Аренда студии", certificate: "Сертификат", weekend_lesson: "Урок Пт–Вс" };
 const LEAD = { trial: "Пробный урок", waitlist: "Лист ожидания", weekend_lesson: "Урок в Пт–Вс" };
 
 // ---------- оплата ----------
@@ -143,7 +143,7 @@ async function uploadReceipt(paymentId, after) {
 function tabsFor() {
   const T = {
     guest: [["home", "◎", "Школа"], ["rent", "◷", "Аренда"]],
-    student: [["lessons", "♫", "Уроки"], ["shop", "✦", "Витрина"]],
+    student: [["sched", "♫", "Расписание"], ["shop", "✦", "Витрина"]],
     teacher: [["teacher", "♪", "Расписание"]],
     admin: [["admin", "⚙", "Панель"]],
     owner: [["admin", "⚙", "Панель"]],
@@ -167,8 +167,8 @@ function drawTabs() {
 }
 async function render() {
   drawTabs();
-  if (S.tab === "rent" && S.role === "student") $tabs.querySelector('[data-tab="shop"]')?.classList.add("on");
-  const fn = { home: renderHome, lessons: renderLessons, shop: renderShop, rent: renderRent, teacher: renderTeacher, admin: renderAdmin, me: renderMe }[S.tab] || renderHome;
+  if (S.tab === "rent" && S.role === "student") $tabs.querySelector(`[data-tab="${S.sub.rentBack === "sched" ? "sched" : "shop"}"]`)?.classList.add("on");
+  const fn = { home: renderHome, lessons: renderLessons, sched: renderSchedule, shop: renderShop, rent: renderRent, teacher: renderTeacher, admin: renderAdmin, me: renderMe }[S.tab] || renderHome;
   try { await fn(); bindLinks($app); } catch (e) { $app.innerHTML = `<div class="card">Ошибка: ${esc(e.message)}</div>`; }
 }
 // Сохранение прокрутки горизонтальных строк кнопок при перерисовке
@@ -322,27 +322,49 @@ function certRedeem() {
 // ================= ВИТРИНА (резидент) =================
 async function renderShop() {
   const p = S.settings.prices, sc = S.settings.schedule;
+  const products = await api("products_list").catch(() => []);
+  const merch = products.filter((x) => x.category === "merch"), shop = products.filter((x) => x.category === "shop");
   $app.innerHTML = `<h1>Витрина</h1>
-    <div class="card tap" id="extra"><h3>Дополнительный урок в Пт–Вс</h3><p class="muted small">Индивидуально с преподавателем, от ${money(p.weekend_lesson)}. Оставьте заявку — менеджер подберёт время.</p></div>
-    <div class="card tap" id="rent"><h3>Снять студию</h3><p class="muted small">Почасово в Пт–Вс, ${money(p.rental_hour)}/час, от ${sc.min_rental_hours} ч. Практика, запись миксов, подготовка к сетам.</p></div>
+    <div class="card tap" id="extra"><h3>Дополнительный урок</h3><p class="muted small">Индивидуально с преподавателем в Пт–Вс, от ${money(p.weekend_lesson)}. Оставьте заявку — менеджер подберёт время.</p></div>
+    <div class="card tap" id="rent"><h3>Аренда студии</h3><p class="muted small">Почасово в Пт–Вс, ${money(p.rental_hour)}/час, от ${sc.min_rental_hours} ч. Практика, запись миксов, подготовка к сетам.</p></div>
     <div class="card tap" id="cert"><h3>Подарочный сертификат</h3><p class="muted small">Пробный урок, абонемент или любая сумма.</p></div>
-    <div class="card"><h3>Записи уроков</h3><p class="muted small">Скоро: видео и конспекты каждого вашего урока будут здесь.</p></div>`;
+    ${merch.length ? `<div class="card tap" id="merch"><h3>Мерч</h3><p class="muted small">${merch.length} ${merch.length === 1 ? "товар" : "товара"} UNDERFOUND</p></div>` : ""}
+    ${shop.length ? `<div class="card tap" id="store"><h3>Магазин</h3><p class="muted small">${shop.length} ${shop.length === 1 ? "товар" : "товара"}</p></div>` : ""}`;
   q($app, "#extra").onclick = () => leadForm("weekend_lesson");
-  q($app, "#rent").onclick = () => { S.tab = "rent"; render(); window.scrollTo(0, 0); };
+  q($app, "#rent").onclick = () => { S.sub.rentBack = "shop"; S.tab = "rent"; render(); window.scrollTo(0, 0); };
   q($app, "#cert").onclick = certBuy;
+  const m = q($app, "#merch"); if (m) m.onclick = () => productsSheet("Мерч", merch);
+  const s = q($app, "#store"); if (s) s.onclick = () => productsSheet("Магазин", shop);
+}
+function productsSheet(title, items) {
+  sheet(`<h2>${title}</h2>${items.map((x) => `<div class="card">
+      ${x.image_url ? `<img src="${esc(x.image_url)}" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;margin-bottom:10px">` : ""}
+      <div class="row between"><h3 style="margin:0">${esc(x.title)}</h3><b>${money(x.price)}</b></div>
+      ${x.description ? `<p class="small muted">${esc(x.description)}</p>` : ""}
+      <button class="btn primary" data-buy="${x.id}">Купить</button></div>`).join("")}`, (el) => {
+    el.querySelectorAll("[data-buy]").forEach((b) => b.onclick = async () => {
+      if (!(await ensureOffer())) return;
+      const x = items.find((i) => i.id === b.dataset.buy);
+      const r = await run(() => api("product_buy", { id: x.id }));
+      sheet(`<h2>${esc(x.title)}</h2><p>Оплатите и загрузите чек. После подтверждения заберите заказ в студии.</p>${payBlock(r.payment)}`, (e2) => bindPay(e2));
+    });
+  });
 }
 
 // ================= РЕЗИДЕНТ: УРОКИ =================
-async function renderLessons() {
-  loading();
+async function renderLessons(box = $app, mode = "all") {
+  box.innerHTML = `<p class="muted">Загрузка…</p>`;
   const d = await api("my_student");
   const now = Date.now();
   const subs = d.subscriptions || [];
-  const lessons = d.lessons || [];
+  const lessons = (d.lessons || []).filter((l) => mode === "all" || (mode === "learn" ? !!l.subscription_id : !l.subscription_id));
+  const subs2 = mode === "indiv" ? [] : subs;
   const openPays = d.open_payments || [];
-  let html = `<h1>Мои уроки</h1>`;
-  if (!subs.length && !lessons.length) html += `<div class="card"><p>Пока нет записей.</p><button class="btn primary" id="toTrial">Записаться на пробный</button></div>`;
-  for (const s of subs) {
+  let html = box === $app ? `<h1>Мои уроки</h1>` : "";
+  if (!subs2.length && !lessons.length) html += mode === "indiv"
+    ? `<div class="card"><p>Индивидуальных уроков пока нет.</p><button class="btn" id="toExtra">Записаться на доп. урок</button></div>`
+    : `<div class="card"><p>Пока нет абонемента.</p><button class="btn primary" id="toTrial">Записаться на пробный</button></div>`;
+  for (const s of subs2) {
     const mine = lessons.filter((l) => l.subscription_id === s.id);
     const used = mine.filter((l) => ["done", "no_show", "burned"].includes(l.status)).length;
     html += `<div class="card"><div class="row between"><h3>${s.kind === "trial" ? "Пробный урок" : "Абонемент"}</h3>${chip(s.status)}</div>
@@ -353,7 +375,7 @@ async function renderLessons() {
   const upcoming = lessons.filter((l) => ["scheduled", "hold"].includes(l.status) && new Date(l.starts_at).getTime() > now - 2 * 3600e3);
   const past = lessons.filter((l) => !upcoming.includes(l) && !["moved", "cancelled"].includes(l.status)).reverse();
   if (upcoming.length) {
-    html += `<h2>Ближайшие</h2>`;
+    html += mode === "indiv" ? `<h3>Индивидуальные уроки</h3>` : `<h2>Ближайшие</h2>`;
     for (const l of upcoming) {
       const pay = openPays.find((p) => p.ref_id === l.id);
       html += `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}</b>${chip(l.status)}</div>
@@ -363,15 +385,16 @@ async function renderLessons() {
     }
   }
   if (past.length) {
-    html += `<h2>Прошедшие</h2>`;
+    html += mode === "indiv" ? `<h3>Прошедшие уроки</h3>` : `<h2>Прошедшие</h2>`;
     for (const l of past) html += `<div class="card"><div class="row between"><span>${fdt(l.starts_at)}</span>${chip(l.status)}</div>
       ${l.teacher_note ? `<p class="pre">${esc(l.teacher_note)}</p>` : ""}${l.homework ? `<p class="pre"><b>Домашка:</b> ${esc(l.homework)}</p>` : ""}</div>`;
   }
-  $app.innerHTML = html;
-  bindPay($app);
-  const tt = q($app, "#toTrial"); if (tt) tt.onclick = () => leadForm("trial");
-  $app.querySelectorAll("[data-move]").forEach((b) => b.onclick = () => transferSheet(b.dataset.move));
-  $app.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = () => {
+  box.innerHTML = html;
+  bindPay(box);
+  const tt = q(box, "#toTrial"); if (tt) tt.onclick = () => leadForm("trial");
+  const te = q(box, "#toExtra"); if (te) te.onclick = () => leadForm("weekend_lesson");
+  box.querySelectorAll("[data-move]").forEach((b) => b.onclick = () => transferSheet(b.dataset.move));
+  box.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = () => {
     sheet(`<h2>Отменить урок?</h2><p>Отменённый урок <b>сгорает</b> и не возвращается. Если хотите сохранить урок — лучше перенесите его.</p>
       <button class="btn danger" id="y">Да, отменить</button><button class="btn ghost" id="n">Назад</button>`, (el) => {
       q(el, "#n").onclick = closeSheet;
@@ -404,38 +427,61 @@ async function transferSheet(lessonId) {
 }
 
 // ================= АРЕНДА =================
+function rentalsHtml(mine, head) {
+  const list = (mine || []).filter((r) => !["cancelled", "expired"].includes(r.status));
+  if (!list.length) return "";
+  return head + list.map((r) => `<div class="card"><div class="row between"><b>Студия · ${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
+      <p class="small muted">${money(r.amount)}${r.note ? " · " + esc(r.note) : ""}</p>
+      ${["hold", "pending"].includes(r.status) && r.payment ? payBlock({ ...r.payment }) : ""}
+      ${r.status === "confirmed" && new Date(r.ends_at) > new Date(Date.now() - 12 * 3600e3) ? `<div class="row wrap"><button class="btn sm" data-hin="${r.id}">Приёмка</button><button class="btn sm" data-hout="${r.id}">Сдача</button><button class="btn sm ghost" data-eq>Проблема с оборудованием</button></div>` : ""}
+      ${["hold", "pending"].includes(r.status) ? `<button class="btn sm danger" data-rc="${r.id}">Отменить бронь</button>` : ""}</div>`).join("");
+}
+function bindRentals(root, mine, after) {
+  bindPay(root, after);
+  root.querySelectorAll("[data-hin]").forEach((b) => b.onclick = () => handoverSheet("checkin", { rental_id: b.dataset.hin }));
+  root.querySelectorAll("[data-hout]").forEach((b) => b.onclick = () => handoverSheet("checkout", { rental_id: b.dataset.hout }));
+  root.querySelectorAll("[data-eq]").forEach((b) => b.onclick = equipmentSheet);
+  root.querySelectorAll("[data-rc]").forEach((b) => b.onclick = () => {
+    const r = mine.find((x) => x.id === b.dataset.rc);
+    const paid = r.payment && r.payment.status === "pending";
+    sheet(`<h2>Отменить бронь?</h2><p>${fdt(r.starts_at)}–${ftime(r.ends_at)}</p>${paid ? `<p class="small muted">Чек уже загружен — оформим возврат ${money(r.amount)}, статус будет во вкладке «Я».</p>` : ""}
+      <button class="btn danger" id="y">Отменить бронь</button><button class="btn ghost" id="n">Назад</button>`, (el) => {
+      q(el, "#n").onclick = closeSheet;
+      q(el, "#y").onclick = async () => { await run(() => api("rental_cancel", { id: r.id }), "Бронь отменена"); closeSheet(); after(); };
+    });
+  });
+}
+
+// ================= РАСПИСАНИЕ (резидент) =================
+async function renderSchedule() {
+  S.sub.schedTab ||= "learn";
+  $app.innerHTML = `<h1>Расписание</h1><div class="seg"><button data-sv="learn" class="${S.sub.schedTab === "learn" ? "on" : ""}">Обучение</button><button data-sv="rent" class="${S.sub.schedTab === "rent" ? "on" : ""}">Аренда</button></div><div id="sc"></div><div id="sc2"></div>`;
+  $app.querySelectorAll("[data-sv]").forEach((b) => b.onclick = () => { S.sub.schedTab = b.dataset.sv; renderSchedule(); });
+  if (S.sub.schedTab === "learn") { await renderLessons(q($app, "#sc"), "learn"); return; }
+  const mine = await api("my_rentals").catch(() => []);
+  await renderLessons(q($app, "#sc"), "indiv");
+  const box2 = q($app, "#sc2");
+  box2.innerHTML = rentalsHtml(mine, "<h3>Аренда студии</h3>") + `<button class="btn" id="toRent">Снять студию</button>`;
+  bindRentals(box2, mine, renderSchedule);
+  q(box2, "#toRent").onclick = () => { S.sub.rentBack = "sched"; S.tab = "rent"; render(); window.scrollTo(0, 0); };
+}
+
 async function renderRent() {
   const sc = S.settings.schedule;
   const days = []; for (let i = 0, d = localDate(); days.length < 9 && i < 40; i++, d = addDays(d, 1)) if (sc.rental_days.includes(wd(d))) days.push(d);
   S.sub.rentDay ||= days[0];
   const segPos = saveSegs();
   const mine = await api("my_rentals").catch(() => []);
-  $app.innerHTML = `${S.role === "student" ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← Витрина</button>` : ""}<h1>Аренда студии</h1>
+  $app.innerHTML = `${S.role === "student" ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← ${S.sub.rentBack === "sched" ? "Расписание" : "Витрина"}</button>` : ""}<h1>Аренда студии</h1>
     <p class="muted small">Пт–Вс, почасово. Минимум ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
     <div class="seg">${days.map((d) => `<button data-d="${d}" class="${d === S.sub.rentDay ? "on" : ""}">${WD[wd(d)]} ${fdate(d).slice(0, 5)}</button>`).join("")}</div>
     <div id="grid" class="muted">Загрузка…</div>
     <div id="form"></div>
-    ${(mine || []).length ? `<h2>Мои брони</h2>` + mine.map((r) => `<div class="card"><div class="row between"><b>${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
-      <p class="small muted">${money(r.amount)}</p>
-      ${["hold", "pending"].includes(r.status) && r.payment ? payBlock({ ...r.payment }) : ""}
-      ${r.status === "confirmed" && new Date(r.ends_at) > new Date(Date.now() - 12 * 3600e3) ? `<div class="row"><button class="btn sm" data-hin="${r.id}">Приёмка</button><button class="btn sm" data-hout="${r.id}">Сдача</button><button class="btn sm ghost" data-eq>Проблема с оборудованием</button></div>` : ""}
-      ${["hold", "pending"].includes(r.status) ? `<button class="btn sm danger" data-rc="${r.id}">Отменить бронь</button>` : ""}</div>`).join("") : ""}`;
+    ${S.role === "student" ? "" : rentalsHtml(mine, "<h2>Мои брони</h2>")}`;
   $app.querySelectorAll("[data-d]").forEach((b) => b.onclick = () => { S.sub.rentDay = b.dataset.d; renderRent(); });
   restoreSegs(segPos);
-  const bk = q($app, "#back"); if (bk) bk.onclick = () => { S.tab = "shop"; render(); };
-  bindPay($app);
-  $app.querySelectorAll("[data-hin]").forEach((b) => b.onclick = () => handoverSheet("checkin", { rental_id: b.dataset.hin }));
-  $app.querySelectorAll("[data-hout]").forEach((b) => b.onclick = () => handoverSheet("checkout", { rental_id: b.dataset.hout }));
-  $app.querySelectorAll("[data-eq]").forEach((b) => b.onclick = equipmentSheet);
-  $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = () => {
-    const r = mine.find((x) => x.id === b.dataset.rc);
-    const paid = r.payment && r.payment.status === "pending";
-    sheet(`<h2>Отменить бронь?</h2><p>${fdt(r.starts_at)}–${ftime(r.ends_at)}</p>${paid ? `<p class="small muted">Чек уже загружен — оформим возврат ${money(r.amount)}, статус будет во вкладке «Я».</p>` : ""}
-      <button class="btn danger" id="y">Отменить бронь</button><button class="btn ghost" id="n">Назад</button>`, (el) => {
-      q(el, "#n").onclick = closeSheet;
-      q(el, "#y").onclick = async () => { await run(() => api("rental_cancel", { id: r.id }), "Бронь отменена"); closeSheet(); renderRent(); };
-    });
-  });
+  const bk = q($app, "#back"); if (bk) bk.onclick = () => { S.tab = S.sub.rentBack === "sched" ? "sched" : "shop"; S.sub.rentBack = null; render(); };
+  bindRentals($app, mine, renderRent);
   if (!S.sub.rentDay) { q($app, "#grid").textContent = "Нет дней аренды"; return; }
   const sl = await api("rental_slots", { date: S.sub.rentDay });
   let start = null, hours = sc.min_rental_hours;
@@ -958,7 +1004,8 @@ async function aOwner(box) {
 
 // ================= Я =================
 async function renderMe() {
-  const [pays, certs, refunds] = await Promise.all([api("my_payments"), api("my_certificates"), api("my_refunds")]);
+  const buyer = ["guest", "student"].includes(S.role);
+  const [pays, certs, refunds] = buyer ? await Promise.all([api("my_payments"), api("my_certificates"), api("my_refunds")]) : [[], [], []];
   $app.innerHTML = `<h1>${esc(uname(S.me))}</h1>
     <div class="row wrap">${myRoles().map((r) => `<span class="chip ${r === S.role ? "acc" : ""}">${ROLE_NAME[r]}</span>`).join("")}</div>
     ${refunds.map((r) => `<div class="card" style="border-color:#3d4d10"><div class="row between"><b>Возврат ${money(r.amount)}</b>${rchip(r.status)}</div>
@@ -966,16 +1013,16 @@ async function renderMe() {
       ${r.status === "sent" ? `<p>Мы отправили деньги. Получили?</p><button class="btn primary" data-rc="${r.id}">Да, возврат получил</button>` : `<p class="small muted">Оформляем возврат — сообщим, когда отправим.</p>`}</div>`).join("")}
     ${myRoles().length > 1 ? `<button class="btn ghost" id="sw">Сменить роль · сейчас ${ROLE_NAME[S.role]}</button>` : ""}
     <label>Телефон</label><div class="row"><input id="ph" type="tel" value="${esc(S.me.phone || "")}" placeholder="+7…"><button class="btn sm" id="sv">OK</button></div>
-    <h2>История покупок</h2>${pays.map((p) => `<div class="card"><div class="row between"><span>${PURPOSE[p.purpose]}</span>${chip(p.status)}</div>
-      ${["awaiting_receipt", "rejected"].includes(p.status) ? payBlock(p) : `<p class="small muted">${money(p.amount)} · ${fdt(p.created_at)}</p>`}</div>`).join("") || `<p class="muted">Оплат пока не было</p>`}
+    ${buyer ? `<h2>История покупок</h2>` : ""}${pays.map((p) => `<div class="card"><div class="row between"><span>${p.title ? esc(p.title) : PURPOSE[p.purpose]}</span>${chip(p.status)}</div>
+      ${["awaiting_receipt", "rejected"].includes(p.status) ? payBlock(p) : `<p class="small muted">${money(p.amount)} · ${fdt(p.created_at)}</p>`}</div>`).join("") || (buyer ? `<p class="muted">Покупок пока не было</p>` : "")}
     ${certs.length ? `<h2>Мои сертификаты</h2>` + certs.map((c) => `<div class="card"><div class="row between"><b>${money(c.value)}</b>${chip(c.status)}</div>${c.code ? `<p>Код: <code>${esc(c.code)}</code></p>` : ""}${c.recipient_name ? `<p class="small muted">Для: ${esc(c.recipient_name)}</p>` : ""}${c.code && c.status === "active" ? `<button class="btn sm" data-myqr="${c.id}">QR и ссылка для получателя</button>` : ""}</div>`).join("") : ""}
-    <h2>Документы</h2><button class="btn ghost" id="offer">Публичная оферта</button>`;
+    ${buyer ? `<h2>Документы</h2><button class="btn ghost" id="offer">Публичная оферта</button>` : ""}`;
   bindPay($app);
   q($app, "#sv").onclick = async () => { await run(() => api("profile_update", { phone: val($app, "#ph") }), "Сохранено"); S.me.phone = val($app, "#ph"); };
   const sw = q($app, "#sw"); if (sw) sw.onclick = rolePicker;
   $app.querySelectorAll("[data-myqr]").forEach((b) => b.onclick = () => certShareSheet(certs.find((x) => x.id === b.dataset.myqr)));
   $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = async () => { await run(() => api("refund_confirm", { id: b.dataset.rc }), "Спасибо! Возврат закрыт"); renderMe(); });
-  q($app, "#offer").onclick = () => sheet(`<h2>Оферта</h2><div class="pre small">${esc(S.settings.offer.text)}</div>`);
+  if (q($app, "#offer")) q($app, "#offer").onclick = () => sheet(`<h2>Оферта</h2><div class="pre small">${esc(S.settings.offer.text)}</div>`);
 }
 
 // ---------- старт ----------

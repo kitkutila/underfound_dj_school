@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+  <rect width="400" height="400" fill="#1c1c21"/>
+  <path d="M130 70 L170 55 C180 75 220 75 230 55 L270 70 L330 110 L300 160 L270 145 L270 340 L130 340 L130 145 L100 160 L70 110 Z" fill="#0b0b0d" stroke="#2f2f37" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M170 55 C180 75 220 75 230 55" fill="none" stroke="#2f2f37" stroke-width="5"/>
+  <text x="201" y="200" text-anchor="end" font-family="'Space Grotesk', Arial, sans-serif" font-weight="700" font-size="25" letter-spacing="2" fill="#f2f2f4">UNDER</text><text x="201" y="200" text-anchor="start" font-family="'Space Grotesk', Arial, sans-serif" font-weight="700" font-size="25" letter-spacing="2" fill="#c6ff3d">FOUND</text>
+  <text x="200" y="224" text-anchor="middle" font-family="Arial, sans-serif" font-size="10" letter-spacing="3" fill="#8d8d98">DJ SCHOOL · ALMATY</text>
+</svg>

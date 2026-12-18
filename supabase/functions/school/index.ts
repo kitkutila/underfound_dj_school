@@ -6,8 +6,9 @@ import {
 import { handleBot } from "./bot.ts";
 import { handleCron } from "./cron.ts";
 import { finActions, payrollFor } from "./fin.ts";
+import { peopleActions } from "./people.ts";
 
-type U = { id: string; tg_id: number; roles: string[]; first_name: string | null; last_name: string | null; username: string | null; offer_version: number | null; phone: string | null };
+type U = { id: string; tg_id: number | null; roles: string[]; first_name: string | null; last_name: string | null; username: string | null; offer_version: number | null; phone: string | null };
 type Ctx = { user: U; s: Record<string, any>; p: Record<string, any> };
 
 const ACTIVE_LESSON = ["scheduled", "hold", "done", "no_show"];
@@ -225,6 +226,12 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async profile_update({ user, p }) {
     await db.from("users").update({ phone: p.phone ?? user.phone, first_name: p.first_name ?? user.first_name }).eq("id", user.id);
+    // человек указал телефон, который уже есть у другой записи (например, у карточки без Telegram) — подсказка администратору
+    if (p.phone && p.phone !== user.phone) {
+      const { data: groups } = await db.rpc("user_dupes");
+      const g = (groups ?? []).find((x: any) => x.users.some((u: any) => u.id === user.id));
+      if (g) await notifyStaff(`👥 Возможный дубль: один телефон у профилей ${g.users.map((u: any) => "«" + esc(uname(u)) + "»").join(" и ")}. Объединить: Панель → Команда → Доступы.`);
+    }
     return { ok: true };
   },
   async lead_create({ user, p }) {
@@ -1046,7 +1053,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
 };
 
-Object.assign(actions, finActions);
+Object.assign(actions, finActions, peopleActions);
 
 async function maybeFinishSub(subId: string) {
   const { data: ls } = await db.from("lessons").select("status").eq("subscription_id", subId);

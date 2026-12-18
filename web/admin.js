@@ -315,7 +315,19 @@ async function enrollSheet(pre) {
       if (student) { q(el, "#chg").onclick = () => { student = null; drawStu(); }; return; }
       let tmo; q(el, "#sq").oninput = () => { clearTimeout(tmo); tmo = setTimeout(async () => {
         const r = await api("users_list", { q: val(el, "#sq") });
-        q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}</div>`).join("") || `<p class="small muted">Не найдено. Человек должен хотя бы раз открыть бота.</p>`;
+        q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}${noTgChip(u)}</div>`).join("") || `<p class="small muted">Не найдено.</p>`;
+        q(el, "#sr").insertAdjacentHTML("beforeend", `<button class="btn sm ghost" id="mk">+ Нет в списке — завести без Telegram</button>`);
+        q(el, "#mk").onclick = () => {
+          const typed = val(el, "#sq").trim(), isPhone = /^[+\d][\d\s()-]{5,}$/.test(typed);
+          q(el, "#sr").innerHTML = `<div class="card" style="margin:8px 0 0"><p class="small muted">Карточка человека без бота. Telegram можно привязать позже: Команда → Доступы.</p>
+            <label>Имя</label><input id="cfn" value="${isPhone ? "" : esc(typed)}"><label>Телефон</label><input id="cph" inputmode="tel" placeholder="+7 ..." value="${isPhone ? esc(typed) : ""}">
+            <button class="btn sm primary" id="cgo">Создать и выбрать</button></div>`;
+          q(el, "#cgo").onclick = async () => {
+            if (!val(el, "#cfn").trim()) return toast("Укажите имя", true);
+            const r = await run(() => api("user_card_create", { first_name: val(el, "#cfn"), phone: val(el, "#cph") }), "Карточка создана");
+            student = r.user; drawStu();
+          };
+        };
         q(el, "#sr").querySelectorAll("[data-u]").forEach((d) => d.onclick = () => { student = r.find((u) => u.id === d.dataset.u); drawStu(); });
       }, 300); };
     };

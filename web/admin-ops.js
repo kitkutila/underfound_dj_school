@@ -182,21 +182,91 @@ async function teamResidents(box) {
   const draw = async () => {
     const list = await api("users_list", { role: "student", q: val(box, "#sq") });
     q(box, "#cnt").textContent = list.length >= 100 ? "Показаны последние 100 — уточните поиск." : `Резидентов: ${list.length}`;
-    q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b><p class="small muted">${ulink(u)}${u.phone ? " · " + esc(u.phone) : ""}</p>${(u.roles || []).length > 1 ? `<p>${rolesChips(u)}</p>` : ""}</div>`).join("") || empty("Пока никого. Резидентом человек становится после первой подтверждённой покупки.");
+    q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b>${noTgChip(u)}<p class="small muted">${ulink(u)}${u.phone ? " · " + esc(u.phone) : ""}</p>${(u.roles || []).length > 1 ? `<p>${rolesChips(u)}</p>` : ""}</div>`).join("") || empty("Пока никого. Резидентом человек становится после первой подтверждённой покупки.");
     bindLinks(box);
   };
   let t; q(box, "#sq").oninput = () => { S.sub.rq = val(box, "#sq"); clearTimeout(t); t = setTimeout(draw, 300); };
   await draw();
 }
+// ---------- Люди без Telegram: карточки, ссылка привязки, объединение дублей ----------
+const noTgChip = (u) => u && !u.tg_id ? ' <span class="chip">без Telegram</span>' : "";
+function linkSheet(u, link) {
+  if (!link) return toast("Ссылка появится, когда бот будет подключён", true);
+  sheet(`<h2>Ссылка для привязки Telegram</h2>
+    <p class="small muted">Отправьте её человеку любым способом. Когда ${esc(uname(u))} откроет ссылку и нажмёт «Запустить» в боте, Telegram привяжется к этой карточке — записи и оплаты сохранятся. Ссылка одноразовая.</p>
+    <input id="lk" value="${esc(link)}" readonly onclick="this.select()"><button class="btn primary" id="cp">Скопировать</button>`, (el) => {
+    q(el, "#cp").onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Ссылка скопирована"); } catch (_) { q(el, "#lk").select(); toast("Выделите и скопируйте ссылку"); } };
+  });
+}
+function personSheet(u, done) {
+  sheet(`<h2>${u ? "Изменить данные" : "Человек без Telegram"}</h2>
+    ${u ? "" : `<p class="small muted">Карточка для того, кто не пользуется ботом: его можно записывать на уроки и принимать оплату. Telegram можно привязать позже по личной ссылке. Напоминания без Telegram не приходят — предупреждайте человека сами.</p>`}
+    <label>Имя</label><input id="fn" value="${esc((u && u.first_name) || "")}">
+    <label>Фамилия</label><input id="ln" value="${esc((u && u.last_name) || "")}">
+    <label>Телефон</label><input id="ph" inputmode="tel" placeholder="+7 ..." value="${esc((u && u.phone) || "")}">
+    <button class="btn primary" id="go">${u ? "Сохранить" : "Создать карточку"}</button>`, (el) => {
+    q(el, "#go").onclick = async () => {
+      const p = { first_name: val(el, "#fn"), last_name: val(el, "#ln"), phone: val(el, "#ph") };
+      if (!p.first_name.trim()) return toast("Укажите имя", true);
+      if (u) { await run(() => api("user_update", { user_id: u.id, ...p }), "Сохранено"); closeSheet(); if (done) done(); return; }
+      const r = await run(() => api("user_card_create", p), "Карточка создана");
+      closeSheet(); if (done) done(r.user);
+      linkSheet(r.user, r.link);
+    };
+  });
+}
+function mergeConfirm(keep, drop, done) {
+  sheet(`<h2>Объединить профили</h2>
+    <p>Основной: <b>${esc(uname(keep))}</b>${noTgChip(keep)}</p><p>Дубль: <b>${esc(uname(drop))}</b>${noTgChip(drop)}</p>
+    <p class="small muted">Все уроки, абонементы, аренды, оплаты и роли дубля перейдут к основному профилю, Telegram тоже. Дубль будет удалён. Отменить нельзя.</p>
+    <button class="btn danger" id="go">Объединить</button>`, (el) => {
+    q(el, "#go").onclick = async () => { await run(() => api("users_merge", { keep_id: keep.id, drop_id: drop.id }), "Профили объединены"); closeSheet(); if (done) done(); };
+  });
+}
+function mergeSheet(keep, done) {
+  sheet(`<h2>Объединить дубль</h2><p class="small muted">Найдите второй профиль этого же человека. Основным останется <b>${esc(uname(keep))}</b>.</p>
+    <label>Поиск дубля</label><input id="sq" placeholder="Имя, @username или телефон"><div id="sr"></div>`, (el) => {
+    let t; q(el, "#sq").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
+      const r = (await api("users_list", { q: val(el, "#sq") })).filter((u) => u.id !== keep.id);
+      q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}${noTgChip(u)}${u.phone ? " · " + esc(u.phone) : ""}</div>`).join("") || `<p class="small muted">Не найдено</p>`;
+      q(el, "#sr").querySelectorAll("[data-u]").forEach((d) => d.onclick = () => mergeConfirm(keep, r.find((u) => u.id === d.dataset.u), done));
+    }, 300); };
+  });
+}
+async function drawDupes(box) {
+  let groups = [];
+  try { groups = await api("users_dupes"); } catch (_) { return; }
+  const two = groups.filter((g) => g.users.length === 2);
+  box.innerHTML = two.map((g, i) => {
+    const [a, b] = g.users, both = a.tg_id && b.tg_id;
+    return `<div class="card"><b>Возможный дубль</b><p class="small muted">Один телефон: ${esc(uname(a))}${noTgChip(a)} и ${esc(uname(b))}${noTgChip(b)}</p>
+      ${both ? `<p class="small muted">У обоих привязан Telegram — объединить нельзя.</p>` : `<button class="btn sm" data-dg="${i}">Объединить</button>`}</div>`;
+  }).join("");
+  box.querySelectorAll("[data-dg]").forEach((b) => b.onclick = () => {
+    const [a, b2] = two[Number(b.dataset.dg)].users;
+    // основным оставляем карточку, заведённую администратором: у неё имя и история записей
+    const keep = !a.tg_id ? a : b2, drop = keep === a ? b2 : a;
+    mergeConfirm(keep, drop, () => renderAdmin());
+  });
+}
 async function teamAccess(box) {
-  box.innerHTML = `<p class="small muted">Все, кто хотя бы раз открыл бота. Роли «Резидент» и «Гость» выдаются сами, здесь — ручное управление доступами.</p><input id="sq" placeholder="Поиск: имя, @username, телефон" value="${esc(S.sub.pq || "")}"><div id="ul"></div>`;
+  box.innerHTML = `<p class="small muted">Все, кто открывал бота, и карточки людей без Telegram. Роли «Резидент» и «Гость» выдаются сами, здесь — ручное управление доступами.</p>
+    <button class="btn primary" id="addP">+ Человек без Telegram</button><div id="dup"></div>
+    <input id="sq" placeholder="Поиск: имя, @username, телефон" value="${esc(S.sub.pq || "")}"><div id="ul"></div>`;
+  q(box, "#addP").onclick = () => personSheet(null, () => renderAdmin());
+  drawDupes(q(box, "#dup"));
   const draw = async () => {
     const list = await api("users_list", { q: val(box, "#sq") });
     const R = [["owner", "фаундер"], ["admin", "администратор"], ["teacher", "преподаватель"], ["student", "резидент"]];
-    q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b>${ulink(u)}<p class="small muted">${esc(u.phone || "")}</p>
+    q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b>${ulink(u)}${noTgChip(u)}<p class="small muted">${esc(u.phone || "")}</p>
+      <div class="row wrap" style="margin-bottom:8px">${u.tg_id ? "" : `<button class="btn sm" data-lk="${u.id}">Ссылка для привязки</button>`}<button class="btn sm ghost" data-ed="${u.id}">Изменить</button><button class="btn sm ghost" data-mg="${u.id}">Объединить дубль</button></div>
       <div class="row wrap">${R.map(([r, l]) => `<label class="check" style="margin:0"><input type="checkbox" data-u="${u.id}" data-r="${r}" ${u.roles.includes(r) ? "checked" : ""}> ${l}</label>`).join("")}</div>
       <button class="btn sm" data-sv="${u.id}">Сохранить роли</button></div>`).join("") || empty("Никого");
     bindLinks(box);
+    const byId = (id) => list.find((x) => x.id === id);
+    box.querySelectorAll("[data-lk]").forEach((b) => b.onclick = async () => { const r = await run(() => api("user_link", { user_id: b.dataset.lk })); linkSheet(byId(b.dataset.lk), r.link); });
+    box.querySelectorAll("[data-ed]").forEach((b) => b.onclick = () => personSheet(byId(b.dataset.ed), draw));
+    box.querySelectorAll("[data-mg]").forEach((b) => b.onclick = () => mergeSheet(byId(b.dataset.mg), () => renderAdmin()));
     q(box, "#ul").querySelectorAll("[data-sv]").forEach((b) => b.onclick = async () => {
       const roles = [...box.querySelectorAll(`[data-u="${b.dataset.sv}"]`)].filter((c) => c.checked).map((c) => c.dataset.r);
       await run(() => api("user_roles_set", { user_id: b.dataset.sv, roles }), "Роли сохранены");

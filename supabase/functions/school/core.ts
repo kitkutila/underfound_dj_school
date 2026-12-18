@@ -87,7 +87,7 @@ export async function tgApi(method: string, body: Record<string, unknown>) {
 
 export async function notifyUser(userId: string, text: string, withAppButton = true) {
   const { data: u } = await db.from("users").select("tg_id").eq("id", userId).maybeSingle();
-  if (!u) return;
+  if (!u?.tg_id) return; // карточка без Telegram: писать некуда
   await notifyTg(u.tg_id, text, withAppButton);
 }
 
@@ -103,7 +103,7 @@ export async function notifyTg(tgId: number, text: string, withAppButton = true)
 
 export async function notifyStaff(text: string) {
   const { data } = await db.from("users").select("tg_id,roles").overlaps("roles", ["admin", "owner"]);
-  for (const u of data ?? []) await notifyTg(u.tg_id, text);
+  for (const u of data ?? []) if (u.tg_id) await notifyTg(u.tg_id, text);
 }
 
 export function esc(s: unknown): string {
@@ -147,7 +147,9 @@ export async function upsertTgUser(tg: { id: number; username?: string; first_na
   const owners: string[] = (s.bootstrap?.owner_usernames ?? []).map((x: string) => x.toLowerCase());
   const isBootOwner = tg.username && owners.includes(tg.username.toLowerCase());
   if (existing) {
-    const patch: Record<string, unknown> = { username: tg.username ?? null, first_name: tg.first_name ?? null, last_name: tg.last_name ?? null };
+    const patch: Record<string, unknown> = { username: tg.username ?? null };
+    // имя, заданное администратором, не перезаписываем именем из Telegram
+    if (!existing.name_locked) { patch.first_name = tg.first_name ?? null; patch.last_name = tg.last_name ?? null; }
     if (isBootOwner && !existing.roles.includes("owner")) patch.roles = [...new Set([...existing.roles, "owner", "admin"])];
     const { data } = await db.from("users").update(patch).eq("id", existing.id).select("*").single();
     return data;

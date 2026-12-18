@@ -1,5 +1,5 @@
 // Telegram-бот UNDERFOUND: /start, кнопка приложения, первичная настройка вебхука
-import { BOT_TOKEN, cors, db, getSettings, json, sha256Hex, tgApi, upsertTgUser } from "./core.ts";
+import { BOT_TOKEN, cors, db, esc, getSettings, json, notifyStaff, sha256Hex, tgApi, upsertTgUser } from "./core.ts";
 
 async function webhookSecret() {
   return (await sha256Hex(new TextEncoder().encode("uf-webhook:" + BOT_TOKEN))).slice(0, 48);
@@ -27,8 +27,28 @@ export async function handleBot(req: Request): Promise<Response> {
   const update = await req.json().catch(() => ({}));
   const msg = update.message;
   if (!msg?.from) return json({ ok: true });
-  const me = await upsertTgUser(msg.from);
   const name = s.school?.name ?? "UNDERFOUND";
+  // Личная ссылка привязки: t.me/<bot>?start=link_CODE. Проверяем до создания пользователя, чтобы не появился дубль.
+  const lm = /^\/start\s+link_([A-Za-z0-9]+)/.exec(msg.text ?? "");
+  if (lm) {
+    const { data: r } = await db.rpc("link_telegram", {
+      p_code: lm[1], p_tg: msg.from.id, p_username: msg.from.username ?? null,
+      p_first: msg.from.first_name ?? null, p_last: msg.from.last_name ?? null,
+    });
+    const st = r?.status;
+    if (st !== "linked" && st !== "already") await upsertTgUser(msg.from);
+    const lt = st === "linked"
+      ? `✅ Готово${r.first_name ? ", " + esc(r.first_name) : ""}! Telegram привязан к вашему профилю в <b>${name}</b>. Расписание, оплаты и напоминания теперь здесь 👇`
+      : st === "already" ? "Этот Telegram уже привязан к вашему профилю 👇"
+      : "Ссылка недействительна или уже использована. Попросите администратора прислать новую.";
+    await tgApi("sendMessage", {
+      chat_id: msg.chat.id, text: lt, parse_mode: "HTML",
+      reply_markup: appUrl ? { inline_keyboard: [[{ text: `Открыть ${name}`, web_app: { url: appUrl } }]] } : undefined,
+    });
+    if (st === "linked") await notifyStaff(`🔗 ${esc(r.first_name ?? "Человек")} привязал Telegram к своей карточке${r.merged ? " (профили объединены)" : ""}.`);
+    return json({ ok: true });
+  }
+  const me = await upsertTgUser(msg.from);
   // Ссылка на сертификат: t.me/<bot>?start=cert_CODE
   const m = /^\/start\s+cert_([A-Za-z0-9-]+)/.exec(msg.text ?? "");
   if (m && appUrl) {

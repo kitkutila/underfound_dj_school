@@ -186,7 +186,7 @@ export function makeProposals(H: any) {
         let who = user;
         let mine = !pr.student_id ? (pr.student_username && (user.username ?? "").toLowerCase() === pr.student_username) : pr.student_id === user.id;
         // предложение выписано на карточку без Telegram: новый человек (только «гость») открыл личную ссылку — привязываем его Telegram к карточке
-        if (!mine && pr.student_id && user.roles.every((r: string) => r === "guest")) {
+        if (!mine && pr.student_id && user.tg_id && user.roles.every((r: string) => r === "guest")) {
           const { data: card } = await db.from("users").select("id,tg_id,link_code").eq("id", pr.student_id).maybeSingle();
           if (card && !card.tg_id && card.link_code) {
             const { data: r } = await db.rpc("link_telegram", { p_code: card.link_code, p_tg: user.tg_id, p_username: user.username, p_first: user.first_name, p_last: user.last_name });

@@ -229,11 +229,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (c.expires_on && c.expires_on < local(new Date()).date) fail("Срок действия сертификата истёк");
     await db.from("certificates").update({ status: "redeemed", redeemed_by: user.id, redeemed_at: new Date().toISOString() }).eq("id", c.id);
     const kindRu = { trial: "пробный урок", subscription: "абонемент", amount: `${c.value} ₸` }[c.kind as string];
-    await notifyStaff(`🎁 Активирован сертификат ${esc(code)} (${kindRu})\nУченик: ${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nСвяжитесь и запишите на урок.`);
+    await notifyStaff(`🎁 Активирован сертификат ${esc(code)} (${kindRu})\nРезидент: ${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nСвяжитесь и запишите на урок.`);
     return { ok: true, kind: c.kind, value: c.value };
   },
 
-  // ===== Ученик =====
+  // ===== Резидент =====
   async my_student({ user }) {
     const { data: subs } = await db.from("subscriptions").select("*, teacher:teachers(display_name,user_id), setup:setups(name), payment:payments!subscriptions_payment_id_fkey(id,status,amount,reject_reason)")
       .eq("student_id", user.id).in("status", ["pending_payment", "active"]).order("created_at", { ascending: false });
@@ -293,7 +293,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!l || (l.student_id !== user.id && !isStaff(user))) fail("Урок не найден", 404);
     if (!["scheduled", "hold"].includes(l.status)) fail("Урок нельзя отменить");
     await db.from("lessons").update({ status: "burned" }).eq("id", l.id);
-    await notifyUser(l.teacher_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён учеником ${esc(uname(user))} (сгорел).`);
+    await notifyUser(l.teacher_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён резидентом ${esc(uname(user))} (сгорел).`);
     return { ok: true };
   },
 
@@ -478,7 +478,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (amount <= 0) await addRole(p.student_id, "student");
     if (p.lead_id) await db.from("leads").update({ status: kind === "trial" ? "scheduled" : "converted" }).eq("id", p.lead_id);
     await notifyUser(p.student_id, `🎧 Вы записаны: <b>${kind === "trial" ? "пробный урок" : "абонемент 8 уроков"}</b>\nПреподаватель: ${esc(t.display_name)}\nПервый урок: ${fmtDateTime(localToUtc(dates[0], h))}${amount > 0 ? `\n\nК оплате: ${amount.toLocaleString("ru-RU")} ₸. Откройте приложение, чтобы загрузить чек.` : ""}`);
-    await notifyUser(t.user_id, `👤 Новый ученик${kind === "trial" ? " (пробный)" : ""}. Первый урок: ${fmtDateTime(localToUtc(dates[0], h))}`);
+    await notifyUser(t.user_id, `👤 Новый резидент${kind === "trial" ? " (пробный)" : ""}. Первый урок: ${fmtDateTime(localToUtc(dates[0], h))}`);
     return { subscription: sub, payment: pay };
   },
   async weekend_lesson_create({ user, s, p }) {
@@ -543,7 +543,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     }
     await db.from("payments").update({ status: "approved", reviewed_by: user.id, reviewed_at: new Date().toISOString(), reject_reason: null }).eq("id", pay.id);
     let msg = `✅ Оплата ${pay.amount.toLocaleString("ru-RU")} ₸ подтверждена.`;
-    if (["trial", "subscription", "weekend_lesson", "transfer_fee"].includes(pay.purpose)) await addRole(pay.user_id, "student");
+    await addRole(pay.user_id, "student"); // резидент после первой подтверждённой покупки
     if (pay.purpose === "subscription" || pay.purpose === "trial") {
       const { data: sub } = await db.from("subscriptions").select("*").eq("id", pay.ref_id).single();
       await db.from("subscriptions").update({ status: "active", expires_on: addDays(sub.starts_on, s.schedule.subscription_days) }).eq("id", sub.id);

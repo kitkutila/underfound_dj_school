@@ -21,8 +21,8 @@ const uname = (u) => u ? ([u.first_name, u.last_name].filter(Boolean).join(" ") 
 const ulink = (u) => u && u.username ? ` <a href="#" data-open="https://t.me/${esc(u.username)}">@${esc(u.username)}</a>` : "";
 const has = (...r) => S.me && r.some((x) => S.me.roles.includes(x));
 const ROLE_ORDER = ["owner", "admin", "teacher", "student"];
-const ROLE_NAME = { owner: "Фаундер", admin: "Администратор", teacher: "Преподаватель", student: "Ученик", guest: "Гость" };
-const ROLE_HINT = { owner: "Всё: деньги, настройки, доступы", admin: "Записи, цены, оплаты", teacher: "Мои уроки и ученики", student: "Расписание, витрина, покупки", guest: "Школа и запись" };
+const ROLE_NAME = { owner: "Фаундер", admin: "Администратор", teacher: "Преподаватель", student: "Резидент", guest: "Гость" };
+const ROLE_HINT = { owner: "Всё: деньги, настройки, доступы", admin: "Записи, цены, оплаты", teacher: "Мои уроки и резиденты", student: "Расписание, витрина, покупки", guest: "Школа и запись" };
 const myRoles = () => { const r = ROLE_ORDER.filter((x) => S.me.roles.includes(x)); return r.length ? r : ["guest"]; };
 const haptic = (t = "light") => { try { tg.HapticFeedback.impactOccurred(t); } catch (_) {} };
 
@@ -249,7 +249,7 @@ function certRedeem() {
   });
 }
 
-// ================= ВИТРИНА (ученик) =================
+// ================= ВИТРИНА (резидент) =================
 async function renderShop() {
   const p = S.settings.prices, sc = S.settings.schedule;
   $app.innerHTML = `<h1>Витрина</h1>
@@ -262,7 +262,7 @@ async function renderShop() {
   q($app, "#cert").onclick = certBuy;
 }
 
-// ================= УЧЕНИК =================
+// ================= РЕЗИДЕНТ: УРОКИ =================
 async function renderLessons() {
   loading();
   const d = await api("my_student");
@@ -457,9 +457,9 @@ async function renderTeacher() {
 function lessonSheet(l) {
   sheet(`<h2>${fdt(l.starts_at)}</h2><p>${esc(uname(l.student))}${ulink(l.student)}${l.student && l.student.phone ? ` · ${esc(l.student.phone)}` : ""}</p>${chip(l.status)}
     <label>Статус</label><select id="st"><option value="scheduled">Запланирован</option><option value="done">Проведён</option><option value="no_show">Не пришёл</option></select>
-    <label>Что прошли (увидит ученик)</label><textarea id="note">${esc(l.teacher_note || "")}</textarea>
+    <label>Что прошли (увидит резидент)</label><textarea id="note">${esc(l.teacher_note || "")}</textarea>
     <label>Домашнее задание</label><textarea id="hw">${esc(l.homework || "")}</textarea>
-    <button class="btn primary" id="save">Сохранить и отправить ученику</button>
+    <button class="btn primary" id="save">Сохранить и отправить резиденту</button>
     <div class="grid2"><button class="btn" id="hin">Приёмка</button><button class="btn" id="hout">Сдача</button></div>`, (el) => {
     q(el, "#st").value = ["done", "no_show"].includes(l.status) ? l.status : "scheduled";
     q(el, "#save").onclick = async () => { await run(() => api("lesson_mark", { lesson_id: l.id, status: val(el, "#st"), teacher_note: val(el, "#note"), homework: val(el, "#hw") }), "Сохранено"); closeSheet(); render(); };
@@ -483,7 +483,7 @@ function availabilitySheet(av) {
 }
 
 // ================= АДМИН =================
-const ADMIN_TABS = [["dash", "Сводка"], ["leads", "Заявки"], ["pays", "Чеки"], ["students", "Ученики"], ["sched", "Расписание"], ["rentals", "Аренда"], ["prices", "Цены"], ["equip", "Оборудование"], ["hand", "Приёмка"], ["certs", "Сертификаты"], ["people", "Команда"], ["owner", "Фаундер"]];
+const ADMIN_TABS = [["dash", "Сводка"], ["leads", "Заявки"], ["pays", "Чеки"], ["students", "Абонементы"], ["sched", "Расписание"], ["rentals", "Аренда"], ["prices", "Цены"], ["equip", "Оборудование"], ["hand", "Приёмка"], ["certs", "Сертификаты"], ["people", "Команда"], ["owner", "Фаундер"]];
 async function renderAdmin() {
   S.sub.admin ||= "dash";
   const tabs = ADMIN_TABS.filter(([id]) => (id !== "owner" || S.role === "owner") && (id !== "prices" || S.role === "admin"));
@@ -500,7 +500,7 @@ async function aDash(box) {
     <div class="stat tap" data-go="pays"><span class="muted small">Чеки на проверке</span><b>${d.pending_payments}</b></div>
     <div class="stat tap" data-go="equip"><span class="muted small">Оборудование</span><b>${d.open_equipment}</b></div>
     <div class="stat tap" data-go="hand"><span class="muted small">Замечания за неделю</span><b>${d.issues}</b></div></div>
-    <button class="btn primary" id="new">+ Записать ученика</button>
+    <button class="btn primary" id="new">+ Записать на урок</button>
     <h2>Сегодня</h2>
     ${(d.today_lessons || []).map((l) => `<div class="card"><div class="row between"><b>${ftime(l.starts_at)}</b>${chip(l.status)}</div><p>${esc(uname(l.student))} → ${esc(l.teacher && l.teacher.display_name)}</p><p class="small muted">${l.setup ? esc(l.setup.name) : ""}</p></div>`).join("")}
     ${(d.today_rentals || []).map((r) => `<div class="card"><div class="row between"><b>Аренда ${ftime(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div><p>${esc(uname(r.renter))}</p></div>`).join("")}
@@ -526,8 +526,8 @@ async function aLeads(box) {
 async function enrollSheet(pre) {
   const teachers = (await api("teachers_admin_list")).filter((t) => t.active);
   let student = pre.student || null, hour = null;
-  sheet(`<h2>Запись ученика</h2>
-    <label>Ученик</label><div id="stu"></div>
+  sheet(`<h2>Запись на урок</h2>
+    <label>Резидент</label><div id="stu"></div>
     <label>Что</label><select id="kind"><option value="subscription">Абонемент 8 уроков</option><option value="trial">Пробный урок</option><option value="weekend">Урок в Пт–Вс</option></select>
     <label>Преподаватель</label><select id="t">${teachers.map((t) => `<option value="${t.user_id}">${esc(t.display_name)}${t.setup ? " · " + esc(t.setup.name) : ""}</option>`).join("")}</select>
     <div id="pairBox"><label>Дни</label><select id="pair"><option value="mon_wed">Пн + Ср</option><option value="tue_thu">Вт + Чт</option></select></div>
@@ -542,7 +542,7 @@ async function enrollSheet(pre) {
       if (student) { q(el, "#chg").onclick = () => { student = null; drawStu(); }; return; }
       let tmo; q(el, "#sq").oninput = () => { clearTimeout(tmo); tmo = setTimeout(async () => {
         const r = await api("users_list", { q: val(el, "#sq") });
-        q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}</div>`).join("") || `<p class="small muted">Не найдено. Ученик должен хотя бы раз открыть бота.</p>`;
+        q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}</div>`).join("") || `<p class="small muted">Не найдено. Человек должен хотя бы раз открыть бота.</p>`;
         q(el, "#sr").querySelectorAll("[data-u]").forEach((d) => d.onclick = () => { student = r.find((u) => u.id === d.dataset.u); drawStu(); });
       }, 300); };
     };
@@ -558,11 +558,11 @@ async function enrollSheet(pre) {
       q(el, "#slots").querySelectorAll("[data-h]").forEach((b) => b.onclick = () => { hour = Number(b.dataset.h); q(el, "#slots").querySelectorAll(".slot").forEach((x) => x.classList.remove("on")); b.classList.add("on"); q(el, "#go").disabled = false; });
     };
     q(el, "#go").onclick = async () => {
-      if (!student) return toast("Выберите ученика", true);
+      if (!student) return toast("Выберите резидента", true);
       const k = val(el, "#kind");
       const base = { student_id: student.id, teacher_id: val(el, "#t"), start_hour: hour, amount: val(el, "#amt"), lead_id: pre.lead_id };
       if (k === "weekend") await run(() => api("weekend_lesson_create", { ...base, date: val(el, "#date") }), "Записано");
-      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date") }), "Записано, ученику отправлено уведомление");
+      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date") }), "Записано, резиденту отправлено уведомление");
       closeSheet(); renderAdmin();
     };
   });
@@ -585,11 +585,11 @@ async function aPays(box) {
 }
 async function aStudents(box) {
   const list = await api("students_list");
-  box.innerHTML = `<button class="btn primary" id="new">+ Записать ученика</button>
+  box.innerHTML = `<button class="btn primary" id="new">+ Записать на урок</button>
     ${list.map((s) => `<div class="card"><div class="row between"><b>${esc(uname(s.student))}</b>${chip(s.status)}</div>
       <p class="small">${s.kind === "trial" ? "Пробный" : `Абонемент · ${s.day_pair === "mon_wed" ? "Пн+Ср" : "Вт+Чт"} ${s.start_hour}:00`} · ${esc(s.teacher && s.teacher.display_name)}</p>
       <p class="small muted">Прошло: ${s.used} · осталось: ${s.left} · переносов: ${s.transfers_used}${s.expires_on ? ` · до ${fdate(s.expires_on)}` : ""}</p>
-      ${ulink(s.student)} <button class="btn sm danger" data-cx="${s.id}" style="float:right">Отменить</button></div>`).join("") || `<p class="muted">Нет активных учеников</p>`}`;
+      ${ulink(s.student)} <button class="btn sm danger" data-cx="${s.id}" style="float:right">Отменить</button></div>`).join("") || `<p class="muted">Нет активных абонементов</p>`}`;
   q(box, "#new").onclick = () => enrollSheet({});
   box.querySelectorAll("[data-cx]").forEach((b) => b.onclick = () => sheet(`<h2>Отменить абонемент?</h2><p>Все будущие уроки будут отменены.</p><button class="btn danger" id="y">Отменить абонемент</button>`, (el) => {
     q(el, "#y").onclick = async () => { await run(() => api("subscription_cancel", { id: b.dataset.cx }), "Отменено"); closeSheet(); renderAdmin(); };
@@ -657,7 +657,7 @@ async function aPeople(box) {
     box.innerHTML = seg + `<input id="sq" placeholder="Поиск: имя, @username, телефон" value="${esc(S.sub.pq || "")}"><div id="ul"></div>`; bindSeg();
     const draw = async () => {
       const list = await api("users_list", { q: val(box, "#sq") });
-      const R = [["owner", "фаундер"], ["admin", "администратор"], ["teacher", "преподаватель"], ["student", "ученик"]];
+      const R = [["owner", "фаундер"], ["admin", "администратор"], ["teacher", "преподаватель"], ["student", "резидент"]];
       q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b>${ulink(u)}<p class="small muted">${esc(u.phone || "")}</p>
         <div class="row wrap">${R.map(([r, l]) => `<label class="check" style="margin:0"><input type="checkbox" data-u="${u.id}" data-r="${r}" ${u.roles.includes(r) ? "checked" : ""}> ${l}</label>`).join("")}</div>
         <button class="btn sm" data-sv="${u.id}">Сохранить роли</button></div>`).join("") || `<p class="muted">Никого</p>`;

@@ -27,7 +27,7 @@ async function busyIn(fromIso: string, toIso: string) {
   const now = Date.now();
   const { data: schRow } = await db.from("settings").select("value").eq("key", "schedule").maybeSingle();
   const buf = rentalBufMs(schRow?.value);
-  const { data: lessons } = await db.from("lessons").select("id,teacher_id,setup_id,starts_at,status,hold_expires_at")
+  const { data: lessons } = await db.from("lessons").select("id,teacher_id,setup_id,starts_at,ends_at,status,hold_expires_at")
     .gte("starts_at", new Date(new Date(fromIso).getTime() - 6 * 3600_000).toISOString()).lt("starts_at", toIso).in("status", ACTIVE_LESSON);
   const { data: rentals } = await db.from("rentals").select("id,setup_id,starts_at,ends_at,status,hold_expires_at")
     .lt("starts_at", toIso).gt("ends_at", new Date(new Date(fromIso).getTime() - buf).toISOString()).in("status", ["hold", "pending", "confirmed"]);
@@ -37,14 +37,28 @@ async function busyIn(fromIso: string, toIso: string) {
   return { lessons: (lessons ?? []).filter(alive), rentals: rentalsBusy };
 }
 const overlap = (a1: number, a2: number, b1: number, b2: number) => a1 < b2 && b1 < a2;
+/** Сколько занимает урок в календаре: длительность + запас слота (обычно 90 мин + 30 = 120). */
+function lessonBlockMs(s: any, l: any): number {
+  const slot = s.schedule.slot_minutes * 60_000;
+  const dur = l?.ends_at ? new Date(l.ends_at).getTime() - new Date(l.starts_at).getTime() : 0;
+  const pad = Math.max(0, slot - s.schedule.lesson_minutes * 60_000);
+  return Math.max(slot, dur + pad);
+}
+// Правила отмен и переносов (настраивает фаундер): шкала штрафов и условия переносов
+const POLICY_DEFAULT = { cancel_h1: 72, cancel_h2: 24, cancel_h3: 3, cancel_p2: 30, cancel_p3: 50, cancel_p4: 100, indiv_xfer_max: 1, indiv_xfer_pct: 0, indiv_xfer_days: 14, rental_xfer_max: 1, rental_xfer_days: 14, problem_minutes_before: 5 };
+const policyOf = (s: any) => ({ ...POLICY_DEFAULT, ...(s?.policy ?? {}) });
+/** Штраф за отмену в процентах: 72+ ч — 0, 24–72 — 30, 3–24 — 50, меньше 3 — 100 */
+function cancelPct(hoursLeft: number, pol: any): number {
+  return hoursLeft >= pol.cancel_h1 ? 0 : hoursLeft >= pol.cancel_h2 ? pol.cancel_p2 : hoursLeft >= pol.cancel_h3 ? pol.cancel_p3 : pol.cancel_p4;
+}
 
-function lessonFree(s: any, busy: any, teacherId: string, setupId: string | null, start: Date, ignoreId?: string) {
-  const slotMs = s.schedule.slot_minutes * 60_000;
+function lessonFree(s: any, busy: any, teacherId: string, setupId: string | null, start: Date, ignoreId?: string, blockMs?: number) {
+  const slotMs = blockMs ?? s.schedule.slot_minutes * 60_000;
   const a1 = start.getTime(), a2 = a1 + slotMs;
   for (const l of busy.lessons) {
     if (l.id === ignoreId) continue;
     const b1 = new Date(l.starts_at).getTime();
-    if (!overlap(a1, a2, b1, b1 + slotMs)) continue;
+    if (!overlap(a1, a2, b1, b1 + lessonBlockMs(s, l))) continue;
     if (l.teacher_id === teacherId) return false;
     if (setupId && l.setup_id === setupId) return false;
   }
@@ -102,6 +116,31 @@ async function refundForPayment(paymentId: string | null, kind: string, refId: s
   }
   return r;
 }
+/** Платёж за индив-урок: идём по цепочке переносов к исходному уроку */
+async function indivPayment(lessonId: string) {
+  const chain: string[] = []; let cur: string | null = lessonId;
+  for (let i = 0; cur && i < 6; i++) {
+    chain.push(cur);
+    const res: any = await db.from("lessons").select("moved_from").eq("id", cur).maybeSingle();
+    cur = res.data?.moved_from ?? null;
+  }
+  const { data: pays } = await db.from("payments").select("*").eq("purpose", "weekend_lesson").in("ref_id", chain)
+    .in("status", ["awaiting_receipt", "pending", "approved"]).order("created_at", { ascending: false }).limit(1);
+  return pays?.[0] ?? null;
+}
+/** Расчёт штрафа за отмену по шкале: платёж есть → штраф от оплаченной суммы, нет — без штрафа */
+async function cancelQuote(s: any, kind: "rental" | "lesson", row: any) {
+  const pol = policyOf(s);
+  const hoursLeft = (new Date(row.starts_at).getTime() - Date.now()) / 3600_000;
+  let pay: any = null;
+  if (kind === "rental") { if (row.payment_id) pay = (await db.from("payments").select("*").eq("id", row.payment_id).maybeSingle()).data; }
+  else pay = await indivPayment(row.id);
+  const paid = pay && ["approved", "pending"].includes(pay.status) ? pay.amount : 0;
+  const scalePct = cancelPct(hoursLeft, pol);
+  const pct = paid > 0 ? scalePct : 0;
+  const penalty = Math.round(paid * pct / 100);
+  return { pay, hours_left: hoursLeft, started: hoursLeft <= 0, scale_pct: scalePct, pct, paid, penalty, refund: paid - penalty };
+}
 async function addRole(userId: string, role: string) {
   const { data: u } = await db.from("users").select("roles").eq("id", userId).single();
   if (u && !u.roles.includes(role)) await db.from("users").update({ roles: [...u.roles, role] }).eq("id", userId);
@@ -132,7 +171,7 @@ function genCode() {
   return c;
 }
 function publicSettings(s: any) {
-  return { school: s.school, schedule: s.schedule, prices: s.prices, payment: s.payment, offer: s.offer, team: s.team ?? { teacher_approval: true }, bot: s.internal?.bot_username ?? null };
+  return { school: s.school, schedule: s.schedule, prices: s.prices, policy: policyOf(s), payment: s.payment, offer: s.offer, team: s.team ?? { teacher_approval: true }, bot: s.internal?.bot_username ?? null };
 }
 async function makeTeacher(userId: string) {
   const { data: u } = await db.from("users").select("*").eq("id", userId).single();
@@ -226,12 +265,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const sid: string = p.setup_id;
     if (!sid) fail("Выберите сетап");
     const busy = await busyIn(from, to);
-    const slotMs = s.schedule.slot_minutes * 60_000;
     const hours = [];
     for (let h = s.schedule.open_hour; h < s.schedule.close_hour; h++) {
       const a1 = localToUtc(date, h).getTime(), a2 = a1 + 3600_000;
-      const taken = busy.rentals.some((r: any) => (!r.setup_id || r.setup_id === sid) && overlap(a1, a2, new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
-        || busy.lessons.some((l: any) => l.setup_id === sid && overlap(a1, a2, new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
+      const taken = busy.rentals.some((r: any) => r.id !== p.exclude_id && (!r.setup_id || r.setup_id === sid) && overlap(a1, a2, new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
+        || busy.lessons.some((l: any) => l.setup_id === sid && overlap(a1, a2, new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
       hours.push({ hour: h, free: !taken && a1 > Date.now() });
     }
     return { date, hours, rental_hour: s.prices.rental_hour, min_hours: s.schedule.min_rental_hours, buffer_min: Math.round(rentalBufMs(s.schedule) / 60_000) };
@@ -249,9 +287,8 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!setup) fail("Выберите сетап");
     const sid = setup!.id;
     const busy = await busyIn(start.toISOString(), blockEnd.toISOString());
-    const slotMs = s.schedule.slot_minutes * 60_000;
     const conflict = busy.rentals.some((r: any) => (!r.setup_id || r.setup_id === sid) && overlap(start.getTime(), blockEnd.getTime(), new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
-      || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
+      || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
     if (conflict) fail("Это время уже занято");
     // Доп. оборудование
     const extraIds: string[] = Array.isArray(p.extras) ? p.extras : [];
@@ -302,7 +339,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async rental_rate({ user, p }) {
     const { data: r } = await db.from("rentals").select("*, setup:setups(name)").eq("id", p.id).maybeSingle();
     if (!r || r.renter_id !== user.id) fail("Бронь не найдена", 404);
-    if (r.status !== "confirmed" || new Date(r.ends_at).getTime() > Date.now()) fail("Оценить можно после окончания аренды");
+    if (r.status !== "confirmed" || (new Date(r.ends_at).getTime() > Date.now() && !r.finished_at)) fail("Оценить можно после окончания аренды");
     if (r.rating) fail("Вы уже оценили эту аренду");
     const rating = Math.round(Number(p.rating));
     if (!(rating >= 1 && rating <= 5)) fail("Поставьте оценку от 1 до 5");
@@ -315,16 +352,77 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data } = await db.from("rentals").select("*, setup:setups(name), payment:payments!rentals_payment_id_fkey(id,status,amount,reject_reason)").eq("renter_id", user.id).order("starts_at", { ascending: false }).limit(30);
     return data;
   },
-  async rental_cancel({ user, p }) {
-    const { data: r } = await db.from("rentals").select("*").eq("id", p.id).maybeSingle();
+  async cancel_quote({ user, s, p }) {
+    const pol = policyOf(s);
+    const scale = { h1: pol.cancel_h1, h2: pol.cancel_h2, h3: pol.cancel_h3, p2: pol.cancel_p2, p3: pol.cancel_p3, p4: pol.cancel_p4 };
+    if (p.kind === "rental") {
+      const { data: r } = await db.from("rentals").select("*").eq("id", p.id).maybeSingle();
+      if (!r || r.renter_id !== user.id) fail("Не найдено", 404);
+      const { pay: _p, ...q } = await cancelQuote(s, "rental", r);
+      return { ...q, scale };
+    }
+    const { data: l } = await db.from("lessons").select("*").eq("id", p.id).maybeSingle();
+    if (!l || l.student_id !== user.id || l.subscription_id) fail("Не найдено", 404);
+    const { pay: _p, ...q } = await cancelQuote(s, "lesson", l);
+    return { ...q, scale };
+  },
+  async rental_cancel({ user, s, p }) {
+    const { data: r } = await db.from("rentals").select("*, setup:setups(name)").eq("id", p.id).maybeSingle();
     if (!r || (r.renter_id !== user.id && !isStaff(user))) fail("Не найдено", 404);
-    if (!["hold", "pending"].includes(r.status) && !isStaff(user)) fail("Подтверждённую бронь отменяет администратор");
     if (!["hold", "pending", "confirmed"].includes(r.status)) fail("Бронь уже отменена");
-    const reason = p.reason || (isStaff(user) ? "Отменено администратором" : "Отменено клиентом");
+    const byStaff = isStaff(user) && (p.staff === true || r.renter_id !== user.id);
+    let reason = p.reason || (byStaff ? "Отменено администратором" : "Отменено клиентом");
+    let refundAmount: number | null = null; let q: any = null;
+    if (!byStaff) {
+      q = await cancelQuote(s, "rental", r);
+      if (q.started) fail("Аренда уже началась — отменить нельзя");
+      if (q.paid > 0) { refundAmount = q.refund; if (q.pct) reason += ` (штраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸)`; }
+    } else if (p.refund_amount !== undefined && p.refund_amount !== "") refundAmount = Number(p.refund_amount);
     await db.from("rentals").update({ status: "cancelled", cancel_reason: reason, cancelled_at: new Date().toISOString(), cancelled_by: user.id }).eq("id", r.id);
-    const refund = await refundForPayment(r.payment_id, "rental", r.id, isStaff(user) && p.refund_amount !== undefined && p.refund_amount !== "" ? Number(p.refund_amount) : null, reason, user.id);
+    const refund = await refundForPayment(r.payment_id, "rental", r.id, refundAmount, reason, user.id);
     if (r.renter_id !== user.id) await notifyUser(r.renter_id, `❌ Бронь студии ${fmtDateTime(r.starts_at)} отменена${reason ? `: ${esc(reason)}` : ""}.`);
-    return { ok: true, refund };
+    else await notifyStaff(`❌ Аренда отменена резидентом: ${esc(uname(user))}\n${fmtDateTime(r.starts_at)}${r.setup ? " · " + esc(r.setup.name) : ""}${q && q.pct ? `\nШтраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸` : ""}${q && q.refund > 0 && q.paid > 0 ? `\nК возврату: ${q.refund.toLocaleString("ru-RU")} ₸` : ""}`);
+    return { ok: true, refund, penalty: q?.penalty ?? 0, pct: q?.pct ?? 0 };
+  },
+  async rental_move({ user, s, p }) {
+    const pol = policyOf(s);
+    const { data: r } = await db.from("rentals").select("*, setup:setups(name)").eq("id", p.id).maybeSingle();
+    if (!r || r.renter_id !== user.id) fail("Бронь не найдена", 404);
+    if (!["hold", "pending", "confirmed"].includes(r.status)) fail("Эту бронь нельзя перенести");
+    const notice = s.schedule.transfer_notice_hours;
+    if ((new Date(r.starts_at).getTime() - Date.now()) / 3600_000 < notice) fail(`Перенос возможен не позже чем за ${notice} ч до аренды`);
+    if ((r.moves_used ?? 0) >= pol.rental_xfer_max) fail("Лимит переносов по этой аренде исчерпан");
+    const date: string = p.date; const h = Number(p.start_hour);
+    const buf = rentalBufMs(s.schedule);
+    const n = Math.round((new Date(r.ends_at).getTime() + buf - new Date(r.starts_at).getTime()) / 3600_000);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(h)) fail("Выберите дату и время");
+    if (!s.schedule.rental_days.includes(weekdayOf(date))) fail("В этот день аренды нет");
+    if (h < s.schedule.open_hour || h + n > s.schedule.close_hour) fail("Вне часов работы студии");
+    const orig = r.orig_starts_at ?? r.starts_at;
+    const until = addDays(local(new Date(orig)).date, pol.rental_xfer_days);
+    if (date > until) fail(`Новую дату можно выбрать не позже ${until.split("-").reverse().join(".")} (до ${pol.rental_xfer_days} дн. от исходной)`);
+    const start = localToUtc(date, h), blockEnd = localToUtc(date, h + n), end = new Date(blockEnd.getTime() - buf);
+    if (start.getTime() < Date.now()) fail("Это время уже прошло");
+    const busy = await busyIn(start.toISOString(), blockEnd.toISOString());
+    const sid = r.setup_id;
+    const conflict = busy.rentals.some((x: any) => x.id !== r.id && (!x.setup_id || x.setup_id === sid) && overlap(start.getTime(), blockEnd.getTime(), new Date(x.starts_at).getTime(), new Date(x.ends_at).getTime()))
+      || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
+    if (conflict) fail("Это время уже занято");
+    await db.from("rentals").update({ starts_at: start.toISOString(), ends_at: end.toISOString(), moves_used: (r.moves_used ?? 0) + 1, orig_starts_at: orig, reminded: false }).eq("id", r.id);
+    await notifyStaff(`🔁 Перенос аренды: ${esc(uname(user))}${r.setup ? " · " + esc(r.setup.name) : ""}\nБыло: ${fmtDateTime(r.starts_at)}\nСтало: ${fmtDateTime(start.toISOString())}`);
+    return { ok: true, starts_at: start.toISOString(), ends_at: end.toISOString() };
+  },
+  async rental_finish({ user, s, p }) {
+    const pol = policyOf(s);
+    const { data: r } = await db.from("rentals").select("*").eq("id", p.id).maybeSingle();
+    if (!r || r.renter_id !== user.id) fail("Бронь не найдена", 404);
+    if (r.status !== "confirmed") fail("Аренда не подтверждена");
+    if (r.finished_at) fail("Аренда уже завершена");
+    if (Date.now() < new Date(r.starts_at).getTime() - pol.problem_minutes_before * 60_000) fail("Аренда ещё не началась");
+    const note = String(p.note ?? "").trim().slice(0, 500);
+    await actions.handover_create({ user, s, p: { kind: "checkout", rental_id: r.id, note, has_issue: !!note, checklist: {}, photos: Array.isArray(p.photos) ? p.photos.slice(0, 6) : [] } });
+    await db.from("rentals").update({ finished_at: new Date().toISOString() }).eq("id", r.id);
+    return { ok: true };
   },
 
   // ===== Сертификаты =====
@@ -450,13 +548,89 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await notifyUser(l.teacher_id, `🔁 Перенос урока: ${esc(uname(user))}\nБыло: ${fmtDateTime(l.starts_at)}\nСтало: ${fmtDateTime(st)}${withFee ? "\n(ожидается доплата)" : ""}`);
     return { lesson: nl, payment: pay };
   },
-  async lesson_cancel({ user, p }) {
+  async lesson_cancel({ user, s, p }) {
     const { data: l } = await db.from("lessons").select("*").eq("id", p.lesson_id).maybeSingle();
     if (!l || (l.student_id !== user.id && !isStaff(user))) fail("Урок не найден", 404);
     if (!["scheduled", "hold"].includes(l.status)) fail("Урок нельзя отменить");
-    await db.from("lessons").update({ status: "burned" }).eq("id", l.id);
-    await notifyUser(l.teacher_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён резидентом ${esc(uname(user))} (сгорел).`);
-    return { ok: true };
+    if (l.subscription_id) { // урок курса: отмена = сгорает
+      await db.from("lessons").update({ status: "burned" }).eq("id", l.id);
+      await notifyUser(l.teacher_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён резидентом ${esc(uname(user))} (сгорел).`);
+      return { ok: true };
+    }
+    // индив: отмена по шкале штрафов, возврат за вычетом штрафа
+    const byStaff = isStaff(user) && (p.staff === true || l.student_id !== user.id);
+    let reason = byStaff ? "Отменено администратором" : "Отменено резидентом";
+    let refundAmount: number | null = null; let q: any = null;
+    if (!byStaff) {
+      if (l.status === "hold") fail("Сначала оплатите перенос или дождитесь снятия брони");
+      q = await cancelQuote(s, "lesson", l);
+      if (q.started) fail("Урок уже начался — отменить нельзя");
+      if (q.paid > 0) { refundAmount = q.refund; if (q.pct) reason += ` (штраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸)`; }
+    }
+    await db.from("lessons").update({ status: "cancelled" }).eq("id", l.id);
+    const pay = q?.pay ?? await indivPayment(l.id);
+    const refund = pay ? await refundForPayment(pay.id, "weekend_lesson", l.id, refundAmount, reason, user.id) : null;
+    await notifyUser(l.teacher_id, `❌ Индив ${fmtDateTime(l.starts_at)} отменён (${esc(uname(user))}).`);
+    if (!byStaff) await notifyStaff(`❌ Индив отменён резидентом: ${esc(uname(user))}\n${fmtDateTime(l.starts_at)}${q && q.pct ? `\nШтраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸` : ""}`);
+    return { ok: true, refund, penalty: q?.penalty ?? 0, pct: q?.pct ?? 0 };
+  },
+  async indiv_transfer_options({ user, s, p }) {
+    const { data: l } = await db.from("lessons").select("*").eq("id", p.lesson_id).maybeSingle();
+    if (!l || l.student_id !== user.id || l.subscription_id) fail("Урок не найден", 404);
+    if (l.status !== "scheduled") fail("Этот урок нельзя перенести");
+    const notice = s.schedule.transfer_notice_hours;
+    const hoursLeft = (new Date(l.starts_at).getTime() - Date.now()) / 3600_000;
+    const origDate = local(new Date(l.orig_starts_at ?? l.starts_at)).date;
+    const until = addDays(origDate, l.xfer_days);
+    const basePay = await indivPayment(l.id);
+    const base = basePay?.amount ?? price(s, "weekend_lesson");
+    const fee = l.xfer_pct > 0 ? Math.round(base * l.xfer_pct / 100) : 0;
+    const info = { used: l.xfer_used, max: l.xfer_max, pct: l.xfer_pct, days: l.xfer_days, fee, until, notice_hours: notice };
+    if (hoursLeft < notice) return { allowed: false, late: true, ...info, slots: [] };
+    if (l.xfer_used >= l.xfer_max) return { allowed: false, limit_reached: true, ...info, slots: [] };
+    const blockMs = lessonBlockMs(s, l);
+    const { data: avail } = await db.from("teacher_availability").select("*").eq("teacher_id", l.teacher_id);
+    const fits = (wd: number, h: number) => {
+      const day = (avail ?? []).filter((a: any) => a.weekday === wd);
+      return day.length === 0 || day.some((a: any) => a.start_hour <= h && a.end_hour >= h + s.schedule.slot_minutes / 60);
+    };
+    const today = local(new Date()).date;
+    const busy = await busyIn(new Date().toISOString(), localToUtc(addDays(until, 1), 0).toISOString());
+    const slots: { starts_at: string; label: string }[] = [];
+    for (let d = today; d <= until && slots.length < 60; d = addDays(d, 1)) {
+      if (!s.schedule.rental_days.includes(weekdayOf(d))) continue;
+      for (const h of startHours(s)) {
+        const st = localToUtc(d, h);
+        if (st.getTime() < Date.now() + 2 * 3600_000 || st.getTime() === new Date(l.starts_at).getTime()) continue;
+        if (!fits(weekdayOf(d), h)) continue;
+        if (lessonFree(s, busy, l.teacher_id, l.setup_id, st, l.id, blockMs)) slots.push({ starts_at: st.toISOString(), label: fmtDateTime(st) });
+      }
+    }
+    return { allowed: true, ...info, slots };
+  },
+  async indiv_transfer_do({ user, s, p }) {
+    const opt: any = await actions.indiv_transfer_options({ user, s, p });
+    if (!opt.allowed) fail(opt.late ? `Перенос возможен не позже чем за ${opt.notice_hours} ч до урока` : "Лимит переносов исчерпан");
+    if (!opt.slots.some((x: any) => x.starts_at === p.starts_at)) fail("Это время уже занято, выберите другое");
+    const { data: l } = await db.from("lessons").select("*").eq("id", p.lesson_id).single();
+    const st = new Date(p.starts_at); const dur = new Date(l.ends_at).getTime() - new Date(l.starts_at).getTime();
+    const orig = l.orig_starts_at ?? l.starts_at;
+    let nl = l; let pay = null;
+    if (opt.fee > 0) {
+      const ins = await db.from("lessons").insert({
+        student_id: l.student_id, teacher_id: l.teacher_id, setup_id: l.setup_id, starts_at: st.toISOString(), ends_at: new Date(st.getTime() + dur).toISOString(),
+        status: "hold", moved_from: l.id, hold_expires_at: new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString(),
+        xfer_max: l.xfer_max, xfer_pct: l.xfer_pct, xfer_days: l.xfer_days, xfer_used: l.xfer_used + 1, orig_starts_at: orig,
+      }).select("*").single();
+      nl = ins.data;
+      await db.from("lessons").update({ status: "moved" }).eq("id", l.id);
+      pay = await createPayment(user.id, "transfer_fee", opt.fee, nl.id);
+    } else {
+      const up = await db.from("lessons").update({ starts_at: st.toISOString(), ends_at: new Date(st.getTime() + dur).toISOString(), xfer_used: l.xfer_used + 1, orig_starts_at: orig, reminded_24: false, reminded_2: false }).eq("id", l.id).select("*").single();
+      nl = up.data;
+    }
+    await notifyUser(l.teacher_id, `🔁 Перенос индива: ${esc(uname(user))}\nБыло: ${fmtDateTime(l.starts_at)}\nСтало: ${fmtDateTime(st)}${opt.fee > 0 ? "\n(ожидается оплата штрафа за перенос)" : ""}`);
+    return { lesson: nl, payment: pay };
   },
 
   // ===== Преподаватель =====
@@ -503,12 +677,23 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
 
   // ===== Оборудование и приёмка =====
-  async equipment_create({ user, p }) {
-    if (!p.text) fail("Опишите проблему");
-    const { data: r } = await db.from("equipment_requests").insert({ author_id: user.id, setup_id: p.setup_id || null, type: p.type || "other", text: p.text }).select("*").single();
+  async equipment_create({ user, s, p }) {
+    const text = String(p.text ?? "").trim().slice(0, 1000);
+    let rental: any = null;
+    if (p.rental_id) {
+      const { data: r } = await db.from("rentals").select("*, setup:setups(name)").eq("id", p.rental_id).maybeSingle();
+      if (!r || (r.renter_id !== user.id && !isStaff(user))) fail("Бронь не найдена", 404);
+      if (r.status !== "confirmed") fail("Аренда не подтверждена");
+      const pol = policyOf(s); const now = Date.now();
+      if (now < new Date(r.starts_at).getTime() - pol.problem_minutes_before * 60_000) fail(`Сообщить о проблеме можно за ${pol.problem_minutes_before} мин до начала аренды`);
+      if (r.finished_at || now > new Date(r.ends_at).getTime() + rentalBufMs(s.schedule) + 30 * 60_000) fail("Аренда уже завершена");
+      if (!text && !p.photo) fail("Опишите проблему или приложите фото");
+      rental = r;
+    } else if (!text) fail("Опишите проблему");
+    const { data: r } = await db.from("equipment_requests").insert({ author_id: user.id, setup_id: p.setup_id || rental?.setup_id || null, type: p.type || (rental ? "broken" : "other"), text: text || "Фото без описания", rental_id: rental?.id ?? null }).select("*").single();
     if (p.photo) { const path = `equipment/${r.id}.${extOf(p.mime)}`; await uploadFile(path, p.photo, p.mime); await db.from("equipment_requests").update({ photo_path: path }).eq("id", r.id); }
-    const t = { broken: "Сломалось", buy: "Нужно купить", repair: "Нужен ремонт", other: "Другое" }[p.type as string] ?? "Запрос";
-    await notifyStaff(`🎛 Оборудование: <b>${t}</b>\n${esc(p.text)}\nОт: ${esc(uname(user))}`);
+    const t = { broken: "Сломалось", buy: "Нужно купить", repair: "Нужен ремонт", other: "Другое" }[p.type as string] ?? (rental ? "Проблема" : "Запрос");
+    await notifyStaff(`🎛 Оборудование: <b>${t}</b>\n${esc(text || "Фото без описания")}${p.photo ? "\n📷 Фото приложено — вкладка «Оборудование»" : ""}\nОт: ${esc(uname(user))}${rental ? `\nАренда: ${fmtDateTime(rental.starts_at)}${rental.setup ? " · " + esc(rental.setup.name) : ""}` : ""}`);
     return r;
   },
   async handover_create({ user, p }) {
@@ -634,9 +819,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const out: any[] = [];
     if (p.kind === "trial" || p.kind === "weekend") {
       const d = p.date; const busy = await busyIn(localToUtc(d, 0).toISOString(), localToUtc(addDays(d, 1), 0).toISOString());
+      const hrs = p.kind === "weekend" && p.hours ? Number(p.hours) : s.schedule.lesson_minutes / 60;
       for (const h of startHours(s)) {
         const st = localToUtc(d, h);
-        const ok = st.getTime() > Date.now() && lessonFree(s, busy, t.user_id, t.setup_id, st) && (p.kind === "weekend" || await teacherAvailable(t.user_id, weekdayOf(d), h, s));
+        const blk = lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: new Date(st.getTime() + hrs * 3600_000).toISOString() });
+        const ok = st.getTime() > Date.now() && lessonFree(s, busy, t.user_id, t.setup_id, st, undefined, blk) && (p.kind === "weekend" || await teacherAvailable(t.user_id, weekdayOf(d), h, s));
         out.push({ hour: h, ok, dates: [d] });
       }
       return { slots: out };
@@ -685,13 +872,20 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     need(user, "admin", "owner");
     if (!s.schedule.rental_days.includes(weekdayOf(p.date))) fail("Доп. урок можно поставить только в Пт–Вс");
     const { data: t } = await db.from("teachers").select("*").eq("user_id", p.teacher_id).single();
+    const pol = policyOf(s);
+    const hours = p.hours != null && p.hours !== "" ? Number(p.hours) : s.schedule.lesson_minutes / 60;
+    if (!(hours >= 0.5 && hours <= 6)) fail("Длительность — от 0,5 до 6 ч");
+    const num = (v: any, def: number, min: number, max: number) => v == null || v === "" || isNaN(Number(v)) ? def : Math.max(min, Math.min(max, Math.round(Number(v))));
+    const xfer_max = num(p.xfer_max, pol.indiv_xfer_max, 0, 10), xfer_pct = num(p.xfer_pct, pol.indiv_xfer_pct, 0, 100), xfer_days = num(p.xfer_days, pol.indiv_xfer_days, 0, 90);
     const st = localToUtc(p.date, Number(p.start_hour));
+    const en = new Date(st.getTime() + Math.round(hours * 3600_000));
     const busy = await busyIn(localToUtc(p.date, 0).toISOString(), localToUtc(addDays(p.date, 1), 0).toISOString());
-    if (!lessonFree(s, busy, t.user_id, t.setup_id, st)) fail("Слот занят");
-    const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: new Date(st.getTime() + s.schedule.lesson_minutes * 60_000).toISOString() }).select("*").single();
+    if (!lessonFree(s, busy, t.user_id, t.setup_id, st, undefined, lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: en.toISOString() }))) fail("Слот занят");
+    const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: en.toISOString(), xfer_max, xfer_pct, xfer_days }).select("*").single();
     const amount = Number(p.amount || price(s, "weekend_lesson"));
     const pay = await createPayment(p.student_id, "weekend_lesson", amount, l.id);
-    await notifyUser(p.student_id, `🎧 Урок ${fmtDateTime(st)} с ${esc(t.display_name)}. К оплате: ${amount.toLocaleString("ru-RU")} ₸`);
+    const terms = xfer_max > 0 ? `\nПеренос: до ${xfer_max} раз, штраф ${xfer_pct}%, новая дата — не позже чем через ${xfer_days} дн.` : "\nПеренос не предусмотрен.";
+    await notifyUser(p.student_id, `🎧 Урок ${fmtDateTime(st)} с ${esc(t.display_name)}. К оплате: ${amount.toLocaleString("ru-RU")} ₸${terms}`);
     return { lesson: l, payment: pay };
   },
   async subscription_cancel({ user, p }) {
@@ -897,7 +1091,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async settings_set({ user, p }) {
     need(user, "owner", "admin");
-    if (!["school", "schedule", "prices", "payment", "offer", "bootstrap", "team"].includes(p.key)) fail("Нельзя менять этот раздел");
+    if (!["school", "schedule", "prices", "policy", "payment", "offer", "bootstrap", "team"].includes(p.key)) fail("Нельзя менять этот раздел");
     if (p.key !== "prices" && !has(user, "owner")) fail("Этот раздел меняет только фаундер", 403);
     await db.from("settings").upsert({ key: p.key, value: p.value }); return { ok: true };
   },

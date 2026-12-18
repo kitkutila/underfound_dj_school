@@ -184,7 +184,7 @@ function drawTabs() {
 async function render() {
   drawTabs(); drawRoleBar();
   if (S.tab === "rent" && S.role === "student") $tabs.querySelector(`[data-tab="${S.sub.rentBack === "sched" ? "sched" : "shop"}"]`)?.classList.add("on");
-  const fn = { home: renderHome, lessons: renderLessons, sched: renderSchedule, shop: renderShop, rent: renderRent, teacher: renderTeacher, admin: renderAdmin, me: renderMe }[S.tab] || renderHome;
+  const fn = { home: renderHome, lessons: renderSchedule, sched: renderSchedule, shop: renderShop, rent: renderRent, teacher: renderTeacher, admin: renderAdmin, me: renderMe }[S.tab] || renderHome;
   try { await fn(); bindLinks($app); } catch (e) { $app.innerHTML = `<div class="card">Ошибка: ${esc(e.message)}</div>`; }
 }
 // Сохранение прокрутки горизонтальных строк кнопок при перерисовке
@@ -367,48 +367,45 @@ function productsSheet(title, items) {
   });
 }
 
-// ================= РЕЗИДЕНТ: УРОКИ =================
-async function renderLessons(box = $app, mode = "all") {
+// ================= РЕЗИДЕНТ: КУРС / ИНДИВЫ =================
+const hrsTxt = (h) => `${String(Math.round(h * 100) / 100).replace(".", ",")} ч`;
+const lessonHours = (l) => (new Date(l.ends_at) - new Date(l.starts_at)) / 3600e3;
+const bufMs = () => ((S.settings.schedule.rental_buffer_minutes ?? 10) * 60e3);
+const rentalHours = (r) => Math.round((new Date(r.ends_at) - new Date(r.starts_at) + bufMs()) / 3600e3);
+const kv = (rows) => `<div class="kv">${rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("")}</div>`;
+const lessonUpcoming = (l) => ["scheduled", "hold"].includes(l.status) && new Date(l.starts_at).getTime() > Date.now() - 2 * 3600e3;
+const pastLessonsHtml = (past, title) => past.length ? `<details class="card"><summary>${title} (${past.length})</summary>${past.map((l) => `<div class="list-item"><div class="row between"><span>${fdt(l.starts_at)}</span>${chip(l.status)}</div>
+  ${l.teacher_note ? `<p class="pre">${esc(l.teacher_note)}</p>` : ""}${l.homework ? `<p class="pre"><b>Домашка:</b> ${esc(l.homework)}</p>` : ""}</div>`).join("")}</details>` : "";
+
+async function renderCourse(box) {
   box.innerHTML = `<p class="muted">Загрузка…</p>`;
   const d = await api("my_student");
-  const now = Date.now();
   const subs = d.subscriptions || [];
-  const lessons = (d.lessons || []).filter((l) => mode === "all" || (mode === "learn" ? !!l.subscription_id : !l.subscription_id));
-  const subs2 = mode === "indiv" ? [] : subs;
+  const lessons = (d.lessons || []).filter((l) => l.subscription_id);
   const openPays = d.open_payments || [];
-  let html = box === $app ? `<h1>Мои уроки</h1>` : "";
-  if (!subs2.length && !lessons.length) html += mode === "indiv"
-    ? `<div class="card"><p>Индивидуальных уроков пока нет.</p><button class="btn" id="toExtra">Записаться на доп. урок</button></div>`
-    : `<div class="card"><p>Пока нет абонемента.</p><button class="btn primary" id="toTrial">Записаться на пробный</button></div>`;
-  for (const s of subs2) {
+  const courseRow = (l) => {
+    const pay = openPays.find((p) => p.ref_id === l.id);
+    return `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}</b>${l.status === "hold" ? chip("hold") : ""}</div>
+      ${l.status === "hold" && pay ? payBlock(pay) : ""}
+      ${l.status === "scheduled" ? `<div class="row"><button class="btn sm ghost" data-move="${l.id}">Перенести</button><button class="btn sm danger" data-cancel="${l.id}">Отменить</button></div>` : ""}</div>`;
+  };
+  let html = "";
+  if (!subs.length) html += `<div class="card"><p>Пока нет абонемента.</p><button class="btn primary" id="toTrial">Записаться на пробный</button></div>`;
+  for (const s of subs) {
     const mine = lessons.filter((l) => l.subscription_id === s.id);
-    const used = mine.filter((l) => ["done", "no_show", "burned"].includes(l.status)).length;
+    const done = mine.filter((l) => l.status === "done").length;
+    const freeUsed = Math.min(s.transfers_used || 0, 1), paidUsed = Math.max(0, (s.transfers_used || 0) - 1);
+    const up = mine.filter(lessonUpcoming);
     html += `<div class="card"><div class="row between"><h3>${s.kind === "trial" ? "Пробный урок" : "Абонемент"}</h3>${chip(s.status)}</div>
-      <p class="small muted">Преподаватель: ${esc(s.teacher && s.teacher.display_name)}${s.setup ? " · " + esc(s.setup.name) : ""}</p>
-      ${s.kind !== "trial" ? `<p class="small">Использовано ${used} из ${s.lessons_total} · переносов: ${s.transfers_used} из 2${s.expires_on ? ` · до ${fdate(s.expires_on)}` : ""}</p>` : ""}
-      ${s.status === "pending_payment" && s.payment ? payBlock(s.payment) : ""}</div>`;
+      ${kv([["Дата начала", fdate(s.starts_on)], ["Действителен до", s.expires_on ? fdate(s.expires_on) : "после оплаты"], ["Преподаватель", esc(s.teacher && s.teacher.display_name)], ["Пройдено уроков", `${done}/${s.lessons_total}`], ["Бесплатных переносов", `${freeUsed}/1`], ["Платных переносов", `${paidUsed}/1`]])}
+      <p class="small muted" style="margin:6px 0 0">Переносы: использовано / всего. Второй перенос платный.</p>
+      ${s.status === "pending_payment" && s.payment ? payBlock(s.payment) : ""}</div>
+      <h3>Предстоящие уроки</h3>${up.length ? up.map(courseRow).join("") : `<p class="muted small">Предстоящих уроков нет.</p>`}`;
   }
-  const upcoming = lessons.filter((l) => ["scheduled", "hold"].includes(l.status) && new Date(l.starts_at).getTime() > now - 2 * 3600e3);
-  const past = lessons.filter((l) => !upcoming.includes(l) && !["moved", "cancelled"].includes(l.status)).reverse();
-  if (upcoming.length) {
-    html += mode === "indiv" ? `<h3>Индивидуальные уроки</h3>` : `<h2>Ближайшие</h2>`;
-    for (const l of upcoming) {
-      const pay = openPays.find((p) => p.ref_id === l.id);
-      html += `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}</b>${chip(l.status)}</div>
-        <p class="small muted">${esc(l.teacher && l.teacher.display_name)}${l.setup ? " · " + esc(l.setup.name) : ""}</p>
-        ${l.status === "hold" && pay ? payBlock(pay) : ""}
-        ${l.status === "scheduled" && l.subscription_id ? `<div class="row"><button class="btn sm ghost" data-move="${l.id}">Перенести</button><button class="btn sm danger" data-cancel="${l.id}">Отменить</button></div>` : ""}</div>`;
-    }
-  }
-  if (past.length) {
-    html += mode === "indiv" ? `<h3>Прошедшие уроки</h3>` : `<h2>Прошедшие</h2>`;
-    for (const l of past) html += `<div class="card"><div class="row between"><span>${fdt(l.starts_at)}</span>${chip(l.status)}</div>
-      ${l.teacher_note ? `<p class="pre">${esc(l.teacher_note)}</p>` : ""}${l.homework ? `<p class="pre"><b>Домашка:</b> ${esc(l.homework)}</p>` : ""}</div>`;
-  }
+  html += pastLessonsHtml(lessons.filter((l) => !lessonUpcoming(l) && !["moved", "cancelled"].includes(l.status)).reverse(), "Прошедшие уроки");
   box.innerHTML = html;
   bindPay(box);
   const tt = q(box, "#toTrial"); if (tt) tt.onclick = () => leadForm("trial");
-  const te = q(box, "#toExtra"); if (te) te.onclick = () => leadForm("weekend_lesson");
   box.querySelectorAll("[data-move]").forEach((b) => b.onclick = () => transferSheet(b.dataset.move));
   box.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = () => {
     sheet(`<h2>Отменить урок?</h2><p>Отменённый урок <b>сгорает</b> и не возвращается. Если хотите сохранить урок — лучше перенесите его.</p>
@@ -416,6 +413,71 @@ async function renderLessons(box = $app, mode = "all") {
       q(el, "#n").onclick = closeSheet;
       q(el, "#y").onclick = async () => { await run(() => api("lesson_cancel", { lesson_id: b.dataset.cancel }), "Урок отменён"); closeSheet(); render(); };
     });
+  });
+}
+
+async function renderIndivs(box) {
+  box.innerHTML = `<p class="muted">Загрузка…</p>`;
+  const d = await api("my_student");
+  const all = (d.lessons || []).filter((l) => !l.subscription_id);
+  const openPays = d.open_payments || [];
+  const up = all.filter(lessonUpcoming);
+  const past = all.filter((l) => !lessonUpcoming(l) && !["moved", "cancelled"].includes(l.status)).reverse();
+  const row = (l) => {
+    const pay = openPays.find((p) => p.ref_id === l.id);
+    return `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}</b><span class="small muted">${hrsTxt(lessonHours(l))}</span></div>
+      <p class="small muted">${esc(l.teacher && l.teacher.display_name)}${l.setup ? " · " + esc(l.setup.name) : ""}</p>
+      ${pay ? payBlock(pay) : ""}
+      <p class="small muted" style="margin:4px 0 8px">${l.xfer_max > 0 ? `Переносы: ${l.xfer_used}/${l.xfer_max} · штраф ${l.xfer_pct}% · новая дата не позже чем через ${l.xfer_days} дн.` : "Перенос не предусмотрен"}</p>
+      ${l.status === "hold" ? chip("hold") : `<div class="row">${l.xfer_max > 0 ? `<button class="btn sm ghost" data-imove="${l.id}">Перенести</button>` : ""}<button class="btn sm danger" data-icancel="${l.id}">Отменить</button></div>`}</div>`;
+  };
+  box.innerHTML = (up.length ? up.map(row).join("") : `<div class="card"><p>Индивидуальных уроков пока нет.</p></div>`)
+    + `<button class="btn" id="toExtra">Записаться на индив</button>` + pastLessonsHtml(past, "Прошедшие индивы");
+  bindPay(box);
+  q(box, "#toExtra").onclick = () => leadForm("weekend_lesson");
+  box.querySelectorAll("[data-imove]").forEach((b) => b.onclick = () => indivMoveSheet(b.dataset.imove));
+  box.querySelectorAll("[data-icancel]").forEach((b) => b.onclick = () => cancelQuoteSheet("lesson", up.find((x) => x.id === b.dataset.icancel), "Отменить индив?", renderSchedule));
+}
+async function indivMoveSheet(lessonId) {
+  sheet(`<p class="muted">Ищем свободное время…</p>`);
+  const o = await run(() => api("indiv_transfer_options", { lesson_id: lessonId }));
+  if (!o.allowed) {
+    sheet(`<h2>Перенос недоступен</h2><p>${o.late ? `До урока меньше ${o.notice_hours} ч — перенести уже нельзя.` : `Вы уже использовали переносы: ${o.used} из ${o.max}.`}</p>
+      <p class="muted small">Урок можно отменить — штраф зависит от того, за сколько часов до начала.</p><button class="btn ghost" id="x">Понятно</button>`, (el) => q(el, "#x").onclick = closeSheet);
+    return;
+  }
+  const byDay = {};
+  for (const s of o.slots) (byDay[fday(s.starts_at)] ||= []).push(s);
+  sheet(`<h2>Перенос индива</h2>
+    <div class="card small">Перенос ${o.used + 1} из ${o.max}. ${o.fee > 0 ? `Штраф за перенос <b>${money(o.fee)}</b> (${o.pct}%): новое время держится ${S.settings.schedule.hold_minutes} мин, пока не загрузите чек.` : "Без штрафа."}<br>Новая дата — не позже <b>${fdate(o.until)}</b>.</div>
+    ${o.slots.length ? Object.entries(byDay).map(([d, arr]) => `<div class="day-head">${d}</div><div class="slots">${arr.map((s) => `<button class="slot" data-st="${s.starts_at}">${ftime(s.starts_at)}</button>`).join("")}</div>`).join("") : `<p>Свободного времени до ${fdate(o.until)} нет. Напишите администратору.</p>`}
+    <div id="res"></div>`, (el) => {
+    el.querySelectorAll("[data-st]").forEach((b) => b.onclick = async () => {
+      haptic();
+      const r = await run(() => api("indiv_transfer_do", { lesson_id: lessonId, starts_at: b.dataset.st }), "Индив перенесён");
+      if (r.payment) { q(el, "#res").innerHTML = `<h3>Штраф за перенос</h3>${payBlock(r.payment)}`; el.querySelectorAll(".slots,.day-head").forEach((x) => x.remove()); bindPay(el, renderSchedule); }
+      else { closeSheet(); renderSchedule(); }
+    });
+  });
+}
+// Подтверждение отмены со шкалой штрафов (индивы и аренда)
+async function cancelQuoteSheet(kind, row, title, after) {
+  sheet(`<p class="muted">Считаем штраф…</p>`);
+  const c = await run(() => api("cancel_quote", { kind, id: row.id }));
+  if (c.started) { sheet(`<h2>Отменить нельзя</h2><p>Время уже началось.</p><button class="btn ghost" id="x">Понятно</button>`, (el) => q(el, "#x").onclick = closeSheet); return; }
+  const sc = c.scale, hl = c.hours_left;
+  const left = hl >= 48 ? `${Math.floor(hl / 24)} дн. ${Math.floor(hl % 24)} ч` : `${Math.floor(hl)} ч ${Math.round((hl % 1) * 60)} мин`;
+  const idx = hl >= sc.h1 ? 0 : hl >= sc.h2 ? 1 : hl >= sc.h3 ? 2 : 3;
+  const tiers = [[`Больше ${sc.h1} ч`, "без штрафа"], [`${sc.h2}–${sc.h1} ч`, `${sc.p2}%`], [`Меньше ${sc.h2} ч`, `${sc.p3}%`], [`Меньше ${sc.h3} ч`, `${sc.p4}%`]];
+  sheet(`<h2>${title}</h2><p>${fdt(row.starts_at)} · осталось ${left}</p>
+    <div class="kv" id="scale">${tiers.map(([k, v], i) => `<div class="${i === idx ? "on" : ""}"><span>${k}</span><b>${v}</b></div>`).join("")}</div>
+    <p style="margin-top:10px">${c.paid > 0 ? `Оплачено ${money(c.paid)}. ${c.pct ? `Штраф ${c.pct}%: <b>${money(c.penalty)}</b>.` : "Штрафа нет."} ${c.refund > 0 ? `Вернём <b>${money(c.refund)}</b> — статус возврата во вкладке «Я».` : "Возврата не будет."}` : "Оплата не внесена — отменим без штрафа."}</p>
+    <button class="btn danger" id="y">Да, отменить</button><button class="btn ghost" id="n">Назад</button>`, (el) => {
+    q(el, "#n").onclick = closeSheet;
+    q(el, "#y").onclick = async () => {
+      await run(() => api(kind === "rental" ? "rental_cancel" : "lesson_cancel", kind === "rental" ? { id: row.id } : { lesson_id: row.id }), "Отменено");
+      closeSheet(); after();
+    };
   });
 }
 async function transferSheet(lessonId) {
@@ -448,46 +510,133 @@ function reqHtml(list) {
   if (!(list || []).length) return "";
   return `<div style="margin-top:6px"><p class="small muted" style="margin:0 0 2px">Дополнительно</p>${list.map((x) => `<p class="small" style="margin:2px 0">${reqIcon(x)} ${esc(x.text)}${x.status === "pending" ? ` <span class="muted">— ждёт ответа админа</span>` : x.answer ? ` <span class="muted">— ${esc(x.answer)}</span>` : x.status === "yes" ? ` <span class="muted">— есть</span>` : ` <span class="muted">— нет</span>`}</p>`).join("")}</div>`;
 }
+function rentalCardHtml(r) {
+  const now = Date.now(), st = new Date(r.starts_at).getTime(), en = new Date(r.ends_at).getTime();
+  const pol = S.settings.policy || {};
+  const active = ["hold", "pending", "confirmed"].includes(r.status);
+  const early = (pol.problem_minutes_before ?? 5) * 60e3;
+  const live = r.status === "confirmed" && !r.finished_at && now >= st - early && now <= en + bufMs() + 30 * 60e3;
+  const upcoming = active && now < st && !live;
+  const canMove = upcoming && (st - now) >= S.settings.schedule.transfer_notice_hours * 3600e3 && (r.moves_used || 0) < (pol.rental_xfer_max ?? 1);
+  const over = r.status === "confirmed" && (r.finished_at || now > en);
+  return `<div class="card"><div class="row between"><b>${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
+      <p class="small muted">${r.setup ? esc(r.setup.name) + " · " : ""}${hrsTxt(rentalHours(r))} · ${money(r.amount)}</p>
+      ${(r.extras || []).length ? `<p class="small">+ ${r.extras.map((x) => esc(x.name)).join(", ")}</p>` : ""}${r.note ? `<p class="small muted pre">${esc(r.note)}</p>` : ""}${reqHtml(r.requests)}
+      ${["hold", "pending"].includes(r.status) && r.payment ? payBlock({ ...r.payment }) : ""}
+      ${upcoming ? `<div class="row wrap">${canMove ? `<button class="btn sm ghost" data-rmove="${r.id}">Перенести</button>` : ""}<button class="btn sm danger" data-rc="${r.id}">Отменить</button></div>` : ""}
+      ${live ? `<div class="row wrap"><button class="btn sm" data-prob="${r.id}">Проблема с оборудованием</button><button class="btn sm primary" data-fin="${r.id}">Закончить аренду</button></div>` : ""}
+      ${r.finished_at ? `<p class="small muted">🏁 Завершена в ${ftime(r.finished_at)}</p>` : ""}
+      ${over ? (r.rating ? `<p class="small">Ваша оценка: <span style="color:var(--accent)">${starsTxt(r.rating)}</span></p>` : `<button class="btn sm primary" data-rate="${r.id}">Оценить аренду</button>`) : ""}</div>`;
+}
 function rentalsHtml(mine, head) {
   const list = (mine || []).filter((r) => !["cancelled", "expired"].includes(r.status));
   if (!list.length) return "";
-  return head + list.map((r) => `<div class="card"><div class="row between"><b>Студия · ${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
-      <p class="small muted">${r.setup ? esc(r.setup.name) + " · " : ""}${money(r.amount)}</p>
-      ${(r.extras || []).length ? `<p class="small">+ ${r.extras.map((x) => esc(x.name)).join(", ")}</p>` : ""}${r.note ? `<p class="small muted pre">${esc(r.note)}</p>` : ""}${reqHtml(r.requests)}
-      ${r.status === "confirmed" && new Date(r.ends_at) < new Date() ? (r.rating ? `<p class="small">Ваша оценка: <span style="color:var(--accent)">${starsTxt(r.rating)}</span></p>` : `<button class="btn sm primary" data-rate="${r.id}">Оценить аренду</button>`) : ""}
-      ${["hold", "pending"].includes(r.status) && r.payment ? payBlock({ ...r.payment }) : ""}
-      ${r.status === "confirmed" && new Date(r.ends_at) > new Date(Date.now() - 12 * 3600e3) ? `<div class="row wrap"><button class="btn sm" data-hin="${r.id}">Приёмка</button><button class="btn sm" data-hout="${r.id}">Сдача</button><button class="btn sm ghost" data-eq>Проблема с оборудованием</button></div>` : ""}
-      ${["hold", "pending"].includes(r.status) ? `<button class="btn sm danger" data-rc="${r.id}">Отменить бронь</button>` : ""}</div>`).join("");
+  return head + list.map(rentalCardHtml).join("");
 }
 function bindRentals(root, mine, after) {
   bindPay(root, after);
-  root.querySelectorAll("[data-rate]").forEach((b) => b.onclick = () => rateSheet(mine.find((x) => x.id === b.dataset.rate), after));
-  root.querySelectorAll("[data-hin]").forEach((b) => b.onclick = () => handoverSheet("checkin", { rental_id: b.dataset.hin }));
-  root.querySelectorAll("[data-hout]").forEach((b) => b.onclick = () => handoverSheet("checkout", { rental_id: b.dataset.hout }));
-  root.querySelectorAll("[data-eq]").forEach((b) => b.onclick = equipmentSheet);
-  root.querySelectorAll("[data-rc]").forEach((b) => b.onclick = () => {
-    const r = mine.find((x) => x.id === b.dataset.rc);
-    const paid = r.payment && r.payment.status === "pending";
-    sheet(`<h2>Отменить бронь?</h2><p>${fdt(r.starts_at)}–${ftime(r.ends_at)}</p>${paid ? `<p class="small muted">Чек уже загружен — оформим возврат ${money(r.amount)}, статус будет во вкладке «Я».</p>` : ""}
-      <button class="btn danger" id="y">Отменить бронь</button><button class="btn ghost" id="n">Назад</button>`, (el) => {
-      q(el, "#n").onclick = closeSheet;
-      q(el, "#y").onclick = async () => { await run(() => api("rental_cancel", { id: r.id }), "Бронь отменена"); closeSheet(); after(); };
-    });
+  const find = (id) => mine.find((x) => x.id === id);
+  root.querySelectorAll("[data-rate]").forEach((b) => b.onclick = () => rateSheet(find(b.dataset.rate), after));
+  root.querySelectorAll("[data-rmove]").forEach((b) => b.onclick = () => rentalMoveSheet(find(b.dataset.rmove), after));
+  root.querySelectorAll("[data-prob]").forEach((b) => b.onclick = () => problemSheet(find(b.dataset.prob)));
+  root.querySelectorAll("[data-fin]").forEach((b) => b.onclick = () => finishSheet(find(b.dataset.fin), after));
+  root.querySelectorAll("[data-rc]").forEach((b) => b.onclick = () => cancelQuoteSheet("rental", find(b.dataset.rc), "Отменить аренду?", after));
+}
+async function rentalMoveSheet(r, after) {
+  const pol = S.settings.policy || {}, sc = S.settings.schedule, n = rentalHours(r), bufMin = sc.rental_buffer_minutes ?? 10;
+  const until = addDays(localDate(new Date(r.orig_starts_at || r.starts_at)), pol.rental_xfer_days ?? 14);
+  const days = []; for (let d = localDate(); d <= until && days.length < 14; d = addDays(d, 1)) if (sc.rental_days.includes(wd(d))) days.push(d);
+  if (!days.length) { sheet(`<h2>Перенос недоступен</h2><p>Нет подходящих дней до ${fdate(until)}.</p><button class="btn ghost" id="x">Понятно</button>`, (el) => q(el, "#x").onclick = closeSheet); return; }
+  let day = days[0], hour = null;
+  const hm = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+  sheet(`<h2>Перенос аренды</h2>
+    <div class="card small">Сейчас: ${fdt(r.starts_at)}–${ftime(r.ends_at)} · ${hrsTxt(n)}${r.setup ? " · " + esc(r.setup.name) : ""}<br>Перенос ${(r.moves_used || 0) + 1} из ${pol.rental_xfer_max ?? 1}. Новая дата — не позже <b>${fdate(until)}</b>.</div>
+    <div class="seg" id="dd"></div><div id="hh"></div><p class="small" id="sum" style="min-height:20px"></p>
+    <button class="btn primary" id="go" disabled>Перенести</button>`, (el) => {
+    const draw = async () => {
+      q(el, "#dd").innerHTML = days.map((d) => `<button data-d="${d}" class="${d === day ? "on" : ""}">${WD[wd(d)]} ${fdate(d).slice(0, 5)}</button>`).join("");
+      el.querySelectorAll("[data-d]").forEach((b) => b.onclick = () => { day = b.dataset.d; hour = null; q(el, "#go").disabled = true; q(el, "#sum").textContent = ""; draw(); });
+      q(el, "#hh").innerHTML = `<p class="muted small">Загрузка…</p>`;
+      const sl = await run(() => api("rental_slots", { date: day, setup_id: r.setup_id, exclude_id: r.id }));
+      const free = new Map(sl.hours.map((h) => [h.hour, h.free]));
+      const starts = sl.hours.map((h) => h.hour).filter((h) => Array.from({ length: n }, (_, i) => free.get(h + i)).every(Boolean));
+      q(el, "#hh").innerHTML = starts.length ? `<div class="slots">${starts.map((h) => `<button class="slot ${h === hour ? "on" : ""}" data-h="${h}">${String(h).padStart(2, "0")}:00</button>`).join("")}</div>` : `<p class="muted">В этот день нет свободных ${n} ч подряд.</p>`;
+      el.querySelectorAll("[data-h]").forEach((b) => b.onclick = () => {
+        hour = Number(b.dataset.h); haptic();
+        el.querySelectorAll("[data-h]").forEach((x) => x.classList.toggle("on", x === b));
+        q(el, "#sum").innerHTML = `Новое время: <b>${WD[wd(day)]} ${fdate(day).slice(0, 5)}, ${hm(hour * 60)}–${hm((hour + n) * 60 - bufMin)}</b>`;
+        q(el, "#go").disabled = false;
+      });
+    };
+    draw();
+    q(el, "#go").onclick = async () => {
+      await run(() => api("rental_move", { id: r.id, date: day, start_hour: hour }), "Аренда перенесена");
+      closeSheet(); after();
+    };
+  });
+}
+function problemSheet(r) {
+  let photo = null;
+  sheet(`<h2>Проблема с оборудованием</h2><p class="small muted">${fdt(r.starts_at)}–${ftime(r.ends_at)}${r.setup ? " · " + esc(r.setup.name) : ""}</p>
+    <label>Что случилось</label><textarea id="x" placeholder="Что сломалось или что не так (можно только фото)"></textarea>
+    <button class="btn" id="ph">Добавить фото</button><div class="photo-row" id="pv"></div>
+    <button class="btn primary" id="go">Отправить</button>`, (el) => {
+    q(el, "#ph").onclick = async () => { photo = await pickFile("image/*"); if (photo) q(el, "#pv").innerHTML = `<img src="${photo.preview || photo.data}">`; };
+    q(el, "#go").onclick = async () => {
+      if (!val(el, "#x").trim() && !photo) return toast("Опишите проблему или добавьте фото", true);
+      await run(() => api("equipment_create", { rental_id: r.id, setup_id: r.setup_id, type: "broken", text: val(el, "#x"), photo: photo && photo.data, mime: photo && photo.mime }), "Отправили администратору");
+      closeSheet();
+    };
+  });
+}
+function finishSheet(r, after) {
+  let photos = [];
+  sheet(`<h2>Закончить аренду</h2><p class="muted small">Можно просто закончить. Если что-то сломалось или хотите оставить заметку — добавьте фото и комментарий.</p>
+    <label>Комментарий (необязательно)</label><textarea id="note" placeholder="Например: не работает кнопка на микшере"></textarea>
+    <button class="btn" id="ph">Добавить фото</button><div class="photo-row" id="pv"></div>
+    <button class="btn primary" id="go">Закончить аренду</button><button class="btn ghost" id="n">Назад</button>`, (el) => {
+    q(el, "#n").onclick = closeSheet;
+    q(el, "#ph").onclick = async () => {
+      const fs = await pickFile("image/*", true); photos = photos.concat(fs || []).slice(0, 6);
+      q(el, "#pv").innerHTML = photos.map((f) => `<img src="${f.preview || f.data}">`).join("");
+    };
+    q(el, "#go").onclick = async () => {
+      await run(() => api("rental_finish", { id: r.id, note: val(el, "#note"), photos: photos.map((f) => ({ data: f.data, mime: f.mime })) }), "Аренда завершена, спасибо!");
+      closeSheet(); after();
+    };
   });
 }
 
 // ================= РАСПИСАНИЕ (резидент) =================
-async function renderSchedule() {
-  S.sub.schedTab ||= "learn";
-  $app.innerHTML = `<h1>Расписание</h1><div class="seg"><button data-sv="learn" class="${S.sub.schedTab === "learn" ? "on" : ""}">Обучение</button><button data-sv="rent" class="${S.sub.schedTab === "rent" ? "on" : ""}">Аренда</button></div><div id="sc"></div><div id="sc2"></div>`;
-  $app.querySelectorAll("[data-sv]").forEach((b) => b.onclick = () => { S.sub.schedTab = b.dataset.sv; renderSchedule(); });
-  if (S.sub.schedTab === "learn") { await renderLessons(q($app, "#sc"), "learn"); return; }
+async function renderRentTab(box) {
   const mine = await api("my_rentals").catch(() => []);
-  await renderLessons(q($app, "#sc"), "indiv");
-  const box2 = q($app, "#sc2");
-  box2.innerHTML = rentalsHtml(mine, "<h3>Аренда студии</h3>") + `<button class="btn" id="toRent">Снять студию</button>`;
-  bindRentals(box2, mine, renderSchedule);
-  q(box2, "#toRent").onclick = () => { S.sub.rentBack = "sched"; S.tab = "rent"; render(); window.scrollTo(0, 0); };
+  const now = Date.now();
+  const list = mine.filter((r) => !["cancelled", "expired"].includes(r.status));
+  const isPast = (r) => r.finished_at || new Date(r.ends_at).getTime() + bufMs() < now;
+  const cur = list.filter((r) => !isPast(r) || (r.status === "confirmed" && !r.rating && now - new Date(r.ends_at).getTime() < 3 * 86400e3)).sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
+  const past = list.filter((r) => !cur.includes(r));
+  box.innerHTML = (cur.length ? cur.map(rentalCardHtml).join("") : `<div class="card"><p>Бронирований студии пока нет.</p></div>`)
+    + `<button class="btn" id="toRent">Снять студию</button>`
+    + (past.length ? `<details class="card"><summary>Прошедшие аренды (${past.length})</summary>${past.map(rentalCardHtml).join("")}</details>` : "");
+  bindRentals(box, mine, renderSchedule);
+  q(box, "#toRent").onclick = () => { S.sub.rentBack = "sched"; S.tab = "rent"; render(); window.scrollTo(0, 0); };
+  // кнопки «Проблема» / «Закончить аренду» появляются за N минут до начала — обновим экран в этот момент
+  clearTimeout(S.sub.rentTimer);
+  const early = ((S.settings.policy || {}).problem_minutes_before ?? 5) * 60e3;
+  const next = list.filter((r) => r.status === "confirmed" && new Date(r.starts_at).getTime() - early > now).map((r) => new Date(r.starts_at).getTime() - early - now).sort((a, b) => a - b)[0];
+  if (next != null && next < 6 * 3600e3) S.sub.rentTimer = setTimeout(() => { if (S.tab === "sched" && S.sub.schedTab === "rent") renderSchedule(); }, next + 1500);
+}
+async function renderSchedule() {
+  const TABS = [["course", "Курс"], ["indiv", "Индивы"], ["rent", "Аренда студии"]];
+  if (!TABS.some(([k]) => k === S.sub.schedTab)) S.sub.schedTab = "course";
+  const segPos = saveSegs();
+  $app.innerHTML = `<h1>Расписание</h1><div class="seg">${TABS.map(([k, l]) => `<button data-sv="${k}" class="${S.sub.schedTab === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="sc"></div>`;
+  restoreSegs(segPos);
+  $app.querySelectorAll("[data-sv]").forEach((b) => b.onclick = () => { S.sub.schedTab = b.dataset.sv; renderSchedule(); });
+  const box = q($app, "#sc");
+  if (S.sub.schedTab === "course") await renderCourse(box);
+  else if (S.sub.schedTab === "indiv") await renderIndivs(box);
+  else await renderRentTab(box);
 }
 
 async function renderRent() {
@@ -767,6 +916,11 @@ async function enrollSheet(pre) {
     <div id="pairBox"><label>Дни</label><select id="pair"><option value="mon_wed">Пн + Ср</option><option value="tue_thu">Вт + Чт</option></select></div>
     <label id="dl">Начать с</label><input type="date" id="date" value="${localDate()}">
     <button class="btn" id="find">Найти свободное время</button><div id="slots"></div>
+    <div id="wkBox" style="display:none"><h3 style="margin-top:14px">Индив: условия</h3>
+      <label>Длительность</label><select id="hrs">${[1, 1.5, 2, 3].map((h) => `<option value="${h}" ${Math.abs(h - S.settings.schedule.lesson_minutes / 60) < 0.01 ? "selected" : ""}>${hrsTxt(h)}</option>`).join("")}</select>
+      <label>Перенос: сколько раз можно (0 — нельзя)</label><input id="xm" type="number" min="0" max="10" value="${(S.settings.policy || {}).indiv_xfer_max ?? 1}">
+      <label>Штраф за перенос, % от стоимости</label><input id="xp" type="number" min="0" max="100" value="${(S.settings.policy || {}).indiv_xfer_pct ?? 0}">
+      <label>Макс. срок переноса: новая дата не позже чем через, дн.</label><input id="xd" type="number" min="0" max="90" value="${(S.settings.policy || {}).indiv_xfer_days ?? 14}"></div>
     <label>Сумма к оплате, ₸ (пусто — по прайсу, 0 — бесплатно)</label><input id="amt" type="number" placeholder="по прайсу">
     <button class="btn primary" id="go" disabled>Записать</button>`, (el) => {
     if (!teachers.length) q(el, "#slots").innerHTML = `<p style="color:var(--danger)">Сначала добавьте преподавателя во вкладке «Люди».</p>`;
@@ -784,12 +938,12 @@ async function enrollSheet(pre) {
     if (pre.kind) q(el, "#kind").value = pre.kind;
     if (pre.date) q(el, "#date").value = pre.date;
     if (pre.amount === 0) q(el, "#amt").value = "0";
-    const syncKind = () => { const k = val(el, "#kind"); q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата"; hour = null; q(el, "#slots").innerHTML = ""; q(el, "#go").disabled = true; };
+    const syncKind = () => { const k = val(el, "#kind"); q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#wkBox").style.display = k === "weekend" ? "" : "none"; q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата"; hour = null; q(el, "#slots").innerHTML = ""; q(el, "#go").disabled = true; };
     q(el, "#kind").onchange = syncKind; syncKind();
     q(el, "#find").onclick = async () => {
       const k = val(el, "#kind");
       if (k === "weekend" && !S.settings.schedule.rental_days.includes(wd(val(el, "#date")))) return toast("Доп. урок можно поставить только в Пт–Вс", true);
-      const r = await run(() => api("free_slots", { teacher_id: val(el, "#t"), kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date") }));
+      const r = await run(() => api("free_slots", { teacher_id: val(el, "#t"), kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date"), hours: val(el, "#hrs") }));
       q(el, "#slots").innerHTML = (k === "subscription" ? `<p class="small muted">Даты: ${r.slots[0].dates.map((d) => fdate(d).slice(0, 5)).join(", ")}</p>` : "")
         + `<div class="slots">${r.slots.map((s) => `<button class="slot ${s.ok ? "" : "off"}" data-h="${s.hour}" ${s.ok ? "" : "disabled"} title="${(s.conflicts || []).join(", ")}">${s.hour}:00</button>`).join("")}</div>`;
       if (pre.hour != null) { const hb = q(el, `#slots [data-h="${pre.hour}"]:not([disabled])`); if (hb) { hour = pre.hour; hb.classList.add("on"); q(el, "#go").disabled = false; } }
@@ -799,7 +953,7 @@ async function enrollSheet(pre) {
       if (!student) return toast("Выберите резидента", true);
       const k = val(el, "#kind");
       const base = { student_id: student.id, teacher_id: val(el, "#t"), start_hour: hour, amount: val(el, "#amt"), lead_id: pre.lead_id };
-      if (k === "weekend") await run(() => api("weekend_lesson_create", { ...base, date: val(el, "#date") }), "Записано");
+      if (k === "weekend") await run(() => api("weekend_lesson_create", { ...base, date: val(el, "#date"), hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") }), "Записано");
       else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date") }), "Записано, резиденту отправлено уведомление");
       closeSheet(); renderAdmin();
     };
@@ -866,6 +1020,7 @@ async function aRentals(box) {
     <p>${esc(uname(r.renter))}${ulink(r.renter)}${r.setup ? " · " + esc(r.setup.name) : ""} · ${money(r.amount)} · оплата: ${chip(r.payment ? r.payment.status : "—")}</p>
     ${(r.extras || []).length ? `<p class="small">+ ${r.extras.map((x) => esc(x.name)).join(", ")}</p>` : ""}${r.note ? `<p class="small muted pre">${esc(r.note)}</p>` : ""}
     ${(r.requests || []).length ? `<div style="margin-top:6px"><p class="small muted" style="margin:0 0 2px">Дополнительно</p>${r.requests.map((x) => `<div class="list-item"><div class="row between"><span>${reqIcon(x)} ${esc(x.text)}</span><button class="btn sm ${x.status === "pending" ? "primary" : "ghost"}" data-rq="${r.id}" data-ri="${x.id}">${x.status === "pending" ? "Ответить" : "Изменить"}</button></div>${x.answer ? `<p class="small muted" style="margin:2px 0 0">${esc(x.answer)}</p>` : ""}</div>`).join("")}</div>` : ""}
+    ${r.finished_at ? `<p class="small muted">🏁 Арендатор завершил в ${ftime(r.finished_at)}${(r.moves_used || 0) ? ` · переносов: ${r.moves_used}` : ""}</p>` : ((r.moves_used || 0) ? `<p class="small muted">Переносов: ${r.moves_used}</p>` : "")}
     ${r.rating ? `<p class="small" style="color:${r.rating <= 3 ? "var(--danger)" : "var(--accent)"}">${starsTxt(r.rating)}${r.rating_comment ? ` <span style="color:var(--text)">«${esc(r.rating_comment)}»</span>` : ""}</p>` : ""}
     <button class="btn sm danger" data-x="${r.id}">Отменить</button></div>`).join("") || `<p class="muted">Броней нет</p>`;
   const exForm = (x) => sheet(`<h2>${x ? "Изменить" : "Новое"} доп. оборудование</h2>
@@ -894,14 +1049,14 @@ async function aRentals(box) {
     b.onclick = () => cancelSheet({
       title: "Отменить бронь студии", text: `${fdt(r.starts_at)}–${ftime(r.ends_at)}, ${esc(uname(r.renter))}`,
       payment: r.payment ? { ...r.payment, amount: r.amount } : null, suggest: r.amount,
-      go: (reason, refund_amount) => api("rental_cancel", { id: r.id, reason, refund_amount }),
+      go: (reason, refund_amount) => api("rental_cancel", { id: r.id, reason, refund_amount, staff: true }),
     });
   });
 }
 async function aEquip(box) {
   const list = await api("equipment_list");
   const T = { broken: "Сломалось", buy: "Купить", repair: "Ремонт", other: "Другое" };
-  box.innerHTML = `<button class="btn" id="new">+ Новый запрос</button>` + list.map((r) => `<div class="card"><div class="row between"><b>${T[r.type]}${r.setup ? " · " + esc(r.setup.name) : ""}</b>${chip(r.status)}</div>
+  box.innerHTML = `<button class="btn" id="new">+ Новый запрос</button>` + list.map((r) => `<div class="card"><div class="row between"><b>${T[r.type]}${r.setup ? " · " + esc(r.setup.name) : ""}${r.rental_id ? " · во время аренды" : ""}</b>${chip(r.status)}</div>
     <p class="pre">${esc(r.text)}</p>${r.photo_url ? `<div class="photo-row"><img src="${r.photo_url}" data-open="${r.photo_url}"></div>` : ""}
     <p class="small muted">${esc(uname(r.author))} · ${fdt(r.created_at)}</p>
     <select data-es="${r.id}" style="width:auto"><option value="open">Открыт</option><option value="in_progress">В работе</option><option value="done">Готово</option></select></div>`).join("");
@@ -1107,6 +1262,12 @@ async function aOwner(box) {
     <div class="card" id="sc"><h3>Расписание</h3>
       ${[["open_hour", "Открытие, час"], ["close_hour", "Закрытие, час"], ["min_rental_hours", "Мин. аренда, ч"], ["rental_buffer_minutes", "Запас после аренды, мин"], ["hold_minutes", "Бронь до чека, мин"], ["transfer_notice_hours", "Перенос не позже чем за, ч"], ["subscription_days", "Срок абонемента, дней"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.schedule[k]}">`).join("")}
       <button class="btn primary" data-save="schedule">Сохранить расписание</button></div>
+    <div class="card" id="pol"><h3>Отмены и переносы</h3>
+      <p class="small muted">Отмена индива и аренды: штраф зависит от того, за сколько часов до начала. Границы — по убыванию.</p>
+      ${[["cancel_h1", "Бесплатно, если до начала не меньше, ч"], ["cancel_p2", "Штраф, если меньше первой границы, %"], ["cancel_h2", "Вторая граница, ч"], ["cancel_p3", "Штраф, если меньше второй границы, %"], ["cancel_h3", "Третья граница, ч"], ["cancel_p4", "Штраф, если меньше третьей границы, %"],
+        ["indiv_xfer_max", "Индивы: переносов по умолчанию"], ["indiv_xfer_pct", "Индивы: штраф за перенос, %"], ["indiv_xfer_days", "Индивы: макс. срок переноса, дн."],
+        ["rental_xfer_max", "Аренда: переносов (без штрафа)"], ["rental_xfer_days", "Аренда: макс. срок переноса, дн."], ["problem_minutes_before", "Кнопка «Проблема» за … мин до начала аренды"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(S.settings.policy || {})[k] ?? ""}">`).join("")}
+      <button class="btn primary" data-save="policy">Сохранить правила</button></div>
     <div class="card" id="sch"><h3>О школе</h3>
       <label>Название</label><input data-k="name" value="${esc(st.school.name)}"><label>Описание</label><textarea data-k="about">${esc(st.school.about)}</textarea>
       <label>Адрес</label><input data-k="address" value="${esc(st.school.address)}"><label>Контакты</label><input data-k="contacts" value="${esc(st.school.contacts)}">
@@ -1122,10 +1283,10 @@ async function aOwner(box) {
     await run(() => api("settings_set", { key: "team", value: { ...(st.team || {}), teacher_approval: q(box, "#appr").checked } }), "Сохранено");
     const me = await api("me"); S.settings = me.settings;
   };
-  const cardOf = { prices: "#pr", schedule: "#sc", school: "#sch", payment: "#pay", offer: "#of" };
+  const cardOf = { prices: "#pr", schedule: "#sc", policy: "#pol", school: "#sch", payment: "#pay", offer: "#of" };
   box.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
     const key = b.dataset.save; const c = q(box, cardOf[key]);
-    const value = { ...st[key] };
+    const value = { ...(key === "policy" ? S.settings.policy : st[key]) };
     c.querySelectorAll("[data-k]").forEach((i) => value[i.dataset.k] = i.type === "number" ? Number(i.value) : i.value);
     if (key === "offer" && q(box, "#bump").checked) value.version = (st.offer.version || 1) + 1;
     await run(() => api("settings_set", { key, value }), "Сохранено");

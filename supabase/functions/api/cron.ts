@@ -53,7 +53,7 @@ export async function handleCron(req: Request): Promise<Response> {
   // 4. Напоминание арендаторам за 24 ч
   const { data: rr } = await db.from("rentals").select("*").eq("status", "confirmed").eq("reminded", false).gt("starts_at", nowIso).lte("starts_at", in24);
   for (const r of rr ?? []) {
-    await notifyUser(r.renter_id, `⏰ Напоминание: аренда студии ${fmtDateTime(r.starts_at)}. Не забудьте приёмку и сдачу кабинета с фото.`);
+    await notifyUser(r.renter_id, `⏰ Напоминание: аренда студии ${fmtDateTime(r.starts_at)}. После занятия нажмите «Закончить аренду» (можно приложить фото). Если что-то не так с оборудованием — кнопка «Проблема с оборудованием» в приложении.`);
     await db.from("rentals").update({ reminded: true }).eq("id", r.id);
   }
 

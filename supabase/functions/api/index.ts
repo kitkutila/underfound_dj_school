@@ -191,7 +191,6 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (error) throw error;
     const pay = await createPayment(user.id, "rental", amount, rental.id);
     await db.from("rentals").update({ payment_id: pay.id }).eq("id", rental.id);
-    await addRole(user.id, "renter");
     return { rental: { ...rental, payment_id: pay.id }, payment: pay };
   },
   async my_rentals({ user }) {
@@ -336,7 +335,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
 
   // ===== Оборудование и приёмка =====
   async equipment_create({ user, p }) {
-    need(user, "teacher", "admin", "owner", "renter");
+    if (!p.text) fail("Опишите проблему");
     const { data: r } = await db.from("equipment_requests").insert({ author_id: user.id, setup_id: p.setup_id || null, type: p.type || "other", text: p.text }).select("*").single();
     if (p.photo) { const path = `equipment/${r.id}.${extOf(p.mime)}`; await uploadFile(path, p.photo, p.mime); await db.from("equipment_requests").update({ photo_path: path }).eq("id", r.id); }
     const t = { broken: "Сломалось", buy: "Нужно купить", repair: "Нужен ремонт", other: "Другое" }[p.type as string] ?? "Запрос";
@@ -344,7 +343,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     return r;
   },
   async handover_create({ user, p }) {
-    need(user, "teacher", "admin", "owner", "renter");
+    if (!has(user, "teacher", "admin", "owner")) {
+      if (!p.rental_id) fail("Нет доступа", 403);
+      const { data: r } = await db.from("rentals").select("renter_id,status").eq("id", p.rental_id).maybeSingle();
+      if (!r || r.renter_id !== user.id || r.status !== "confirmed") fail("Нет доступа", 403);
+    }
     const { data: h } = await db.from("handovers").insert({ user_id: user.id, kind: p.kind, lesson_id: p.lesson_id || null, rental_id: p.rental_id || null, checklist: p.checklist ?? {}, has_issue: !!p.has_issue, note: p.note || null }).select("*").single();
     const paths: string[] = [];
     for (let i = 0; i < (p.photos ?? []).length && i < 6; i++) {
@@ -393,11 +396,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data } = await q; return data;
   },
   async user_roles_set({ user, p }) {
-    need(user, "admin", "owner");
-    const roles: string[] = (p.roles ?? []).filter((r: string) => ["student", "teacher", "renter", "admin", "owner"].includes(r));
-    const { data: target } = await db.from("users").select("roles").eq("id", p.user_id).single();
-    const touchesPrivileged = ["admin", "owner"].some((r) => roles.includes(r) !== (target?.roles ?? []).includes(r));
-    if (touchesPrivileged && !has(user, "owner")) fail("Роли admin/owner меняет только владелец", 403);
+    need(user, "owner");
+    const roles: string[] = (p.roles ?? []).filter((r: string) => ["student", "teacher", "admin", "owner"].includes(r));
+    if (p.user_id === user.id && !roles.includes("owner")) fail("Нельзя снять с себя роль фаундера");
     await db.from("users").update({ roles }).eq("id", p.user_id);
     if (roles.includes("teacher")) {
       const { data: t } = await db.from("teachers").select("user_id").eq("user_id", p.user_id).maybeSingle();
@@ -474,7 +475,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     let pay = null;
     if (amount > 0) { pay = await createPayment(p.student_id, kind, amount, sub.id); await db.from("subscriptions").update({ payment_id: pay.id }).eq("id", sub.id); }
     else { await db.from("subscriptions").update({ status: "active", expires_on: addDays(dates[0], s.schedule.subscription_days) }).eq("id", sub.id); }
-    await addRole(p.student_id, "student");
+    if (amount <= 0) await addRole(p.student_id, "student");
     if (p.lead_id) await db.from("leads").update({ status: kind === "trial" ? "scheduled" : "converted" }).eq("id", p.lead_id);
     await notifyUser(p.student_id, `🎧 Вы записаны: <b>${kind === "trial" ? "пробный урок" : "абонемент 8 уроков"}</b>\nПреподаватель: ${esc(t.display_name)}\nПервый урок: ${fmtDateTime(localToUtc(dates[0], h))}${amount > 0 ? `\n\nК оплате: ${amount.toLocaleString("ru-RU")} ₸. Откройте приложение, чтобы загрузить чек.` : ""}`);
     await notifyUser(t.user_id, `👤 Новый ученик${kind === "trial" ? " (пробный)" : ""}. Первый урок: ${fmtDateTime(localToUtc(dates[0], h))}`);
@@ -489,7 +490,6 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: new Date(st.getTime() + s.schedule.lesson_minutes * 60_000).toISOString() }).select("*").single();
     const amount = Number(p.amount || price(s, "weekend_lesson"));
     const pay = await createPayment(p.student_id, "weekend_lesson", amount, l.id);
-    await addRole(p.student_id, "student");
     await notifyUser(p.student_id, `🎧 Урок ${fmtDateTime(st)} с ${esc(t.display_name)}. К оплате: ${amount.toLocaleString("ru-RU")} ₸`);
     return { lesson: l, payment: pay };
   },
@@ -543,6 +543,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     }
     await db.from("payments").update({ status: "approved", reviewed_by: user.id, reviewed_at: new Date().toISOString(), reject_reason: null }).eq("id", pay.id);
     let msg = `✅ Оплата ${pay.amount.toLocaleString("ru-RU")} ₸ подтверждена.`;
+    if (["trial", "subscription", "weekend_lesson", "transfer_fee"].includes(pay.purpose)) await addRole(pay.user_id, "student");
     if (pay.purpose === "subscription" || pay.purpose === "trial") {
       const { data: sub } = await db.from("subscriptions").select("*").eq("id", pay.ref_id).single();
       await db.from("subscriptions").update({ status: "active", expires_on: addDays(sub.starts_on, s.schedule.subscription_days) }).eq("id", sub.id);
@@ -624,12 +625,13 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     return { month, revenue, school_revenue: school, rental_revenue: revenue.rental ?? 0, total: school + (revenue.rental ?? 0), payouts, payout_total: payoutTotal, load };
   },
   async settings_get({ user, s }) {
-    need(user, "owner");
+    need(user, "owner", "admin");
     const { internal: _i, ...rest } = s; return rest;
   },
   async settings_set({ user, p }) {
-    need(user, "owner");
+    need(user, "owner", "admin");
     if (!["school", "schedule", "prices", "payment", "offer", "bootstrap"].includes(p.key)) fail("Нельзя менять этот раздел");
+    if (p.key !== "prices" && !has(user, "owner")) fail("Этот раздел меняет только фаундер", 403);
     await db.from("settings").upsert({ key: p.key, value: p.value }); return { ok: true };
   },
 };

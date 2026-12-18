@@ -1,5 +1,5 @@
 // Telegram-бот UNDERFOUND: /start, кнопка приложения, первичная настройка вебхука
-import { BOT_TOKEN, cors, getSettings, json, sha256Hex, tgApi, upsertTgUser } from "./core.ts";
+import { BOT_TOKEN, cors, db, getSettings, json, sha256Hex, tgApi, upsertTgUser } from "./core.ts";
 
 async function webhookSecret() {
   return (await sha256Hex(new TextEncoder().encode("uf-webhook:" + BOT_TOKEN))).slice(0, 48);
@@ -19,6 +19,7 @@ export async function handleBot(req: Request): Promise<Response> {
     const r2 = appUrl ? await tgApi("setChatMenuButton", { menu_button: { type: "web_app", text: "UNDERFOUND", web_app: { url: appUrl } } }) : null;
     const r3 = await tgApi("setMyCommands", { commands: [{ command: "start", description: "Открыть школу UNDERFOUND" }] });
     const me = await tgApi("getMe", {});
+    if (me?.result?.username) await db.from("settings").update({ value: { ...(s.internal ?? {}), bot_username: me.result.username } }).eq("key", "internal");
     return json({ webhook: r1, menu: r2, commands: r3, bot: me?.result?.username });
   }
 
@@ -26,8 +27,24 @@ export async function handleBot(req: Request): Promise<Response> {
   const update = await req.json().catch(() => ({}));
   const msg = update.message;
   if (!msg?.from) return json({ ok: true });
-  await upsertTgUser(msg.from);
+  const me = await upsertTgUser(msg.from);
   const name = s.school?.name ?? "UNDERFOUND";
+  // Ссылка на сертификат: t.me/<bot>?start=cert_CODE
+  const m = /^\/start\s+cert_([A-Za-z0-9-]+)/.exec(msg.text ?? "");
+  if (m && appUrl) {
+    const code = m[1].toUpperCase();
+    const { data: c } = await db.from("certificates").select("kind,value,recipient_name,recipient_username,status").eq("code", code).maybeSingle();
+    if (c) {
+      const what = c.kind === "trial" ? "пробный урок" : c.kind === "subscription" ? "абонемент на 8 уроков" : `${c.value.toLocaleString("ru-RU")} ₸`;
+      const forName = c.recipient_name ? `, ${c.recipient_name}` : "";
+      await tgApi("sendMessage", {
+        chat_id: msg.chat.id, parse_mode: "HTML",
+        text: `🎁 Привет${forName}! Вам подарочный сертификат <b>${name}</b>: ${what}.\n\nОткройте его и выберите удобное время 👇`,
+        reply_markup: { inline_keyboard: [[{ text: "Открыть сертификат", web_app: { url: `${appUrl}?cert=${encodeURIComponent(code)}` } }]] },
+      });
+      return json({ ok: true });
+    }
+  }
   const kb = appUrl ? { inline_keyboard: [[{ text: `Открыть ${name}`, web_app: { url: appUrl } }]] } : undefined;
   const text = (msg.text ?? "").startsWith("/start")
     ? `Привет! Это <b>${name}</b> — школа диджеинга.\n\nЗдесь можно записаться на пробный урок, посмотреть расписание, арендовать студию и оплатить занятия.`

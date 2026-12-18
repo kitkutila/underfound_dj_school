@@ -252,13 +252,70 @@ function certBuy() {
     };
   });
 }
+const CERT_KIND = { trial: "Пробный урок", subscription: "Абонемент · 8 уроков", amount: "Сертификат на сумму" };
+const certLink = (code) => S.settings.bot ? `https://t.me/${S.settings.bot}?start=cert_${code}` : "";
+function qrImg(text, size = 5) {
+  try { const qr = qrcode(0, "M"); qr.addData(text); qr.make(); return `<img src="${qr.createDataURL(size, 8)}" alt="QR" style="width:180px;height:180px;border-radius:12px;background:#fff">`; }
+  catch (_) { return ""; }
+}
+function certCard(c, withQr = true) {
+  const link = certLink(c.code);
+  return `<div style="border-radius:20px;padding:20px;background:radial-gradient(120% 120% at 100% 0%,#2b3a00 0%,#151518 60%);border:1px solid #3d4d10;text-align:center">
+    <div class="logo" style="font-size:22px">UNDER<span>FOUND</span></div>
+    <p class="small muted" style="margin:2px 0 14px">Подарочный сертификат</p>
+    <h2 style="margin:0">${CERT_KIND[c.kind]}</h2>
+    <div style="font:700 30px 'Space Grotesk';color:var(--accent);margin:6px 0">${money(c.value)}</div>
+    ${c.recipient_name ? `<p>Для: <b>${esc(c.recipient_name)}</b></p>` : ""}${c.recipient_username ? `<p class="muted">@${esc(c.recipient_username)}</p>` : ""}
+    ${withQr && link ? `<div style="margin:14px 0">${qrImg(link)}</div>` : ""}
+    <p><code style="font-size:16px;letter-spacing:.06em">${esc(c.code)}</code></p>
+    ${c.expires_on ? `<p class="small muted">Действует до ${fdate(c.expires_on)}</p>` : ""}</div>`;
+}
+function certShareSheet(c) {
+  const link = certLink(c.code);
+  const text = `🎁 Подарочный сертификат UNDERFOUND${c.recipient_name ? ` для ${c.recipient_name}` : ""}: ${CERT_KIND[c.kind].toLowerCase()}. Открой и выбери время:`;
+  sheet(`${certCard(c)}
+    <p class="small muted center" style="margin-top:10px">По ссылке получатель попадёт в бот, откроет сертификат и выберет время.</p>
+    <button class="btn primary" id="sh">Поделиться в Telegram</button><button class="btn" id="cp">Скопировать ссылку</button>`, (el) => {
+    q(el, "#sh").onclick = () => { const u = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`; if (tg) tg.openTelegramLink(u); else window.open(u); };
+    q(el, "#cp").onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Ссылка скопирована"); } catch (_) { sheet(`<p>Скопируйте ссылку:</p><input value="${esc(link)}" readonly onclick="this.select()">`); } };
+  });
+}
+async function certViewSheet(code) {
+  sheet(`<p class="muted">Открываем сертификат…</p>`);
+  let c;
+  try { c = await api("cert_view", { code }); } catch (e) { sheet(`<h2>Сертификат</h2><p>${esc(e.message)}</p>`); return; }
+  let body = "";
+  if (c.status === "redeemed" && c.mine) body = `<div class="card"><p>Вы выбрали время: <b>${c.preferred_at ? fdt(c.preferred_at) : "—"}</b></p><p class="small muted">Администратор подтвердит запись и напишет вам в Telegram.</p></div>`;
+  else if (c.status === "redeemed") body = `<p class="muted">Этот сертификат уже использован.</p>`;
+  else if (c.status === "expired") body = `<p class="muted">Срок действия сертификата истёк.</p>`;
+  else if (c.status !== "active") body = `<p class="muted">Сертификат пока не активен.</p>`;
+  else if (c.for_other) body = `<div class="card"><p>Сертификат выписан на <b>@${esc(c.recipient_username)}</b>.</p><p class="small muted">Откройте ссылку из Telegram-аккаунта получателя.</p></div>`;
+  else body = `<button class="btn primary" id="pick">Выбрать время</button>`;
+  sheet(certCard(c, false) + `<div style="margin-top:12px">${body}</div><div id="slots"></div>`, (el) => {
+    const pk = q(el, "#pick"); if (!pk) return;
+    pk.onclick = async () => {
+      pk.remove(); q(el, "#slots").innerHTML = `<p class="muted">Ищем свободное время…</p>`;
+      const r = await run(() => api("cert_slots", { code }));
+      if (!r.slots.length) { q(el, "#slots").innerHTML = `<p>Свободного времени в ближайшие 3 недели нет — напишите администратору.</p>`; return; }
+      const byDay = {}; for (const s of r.slots) (byDay[fday(s.starts_at)] ||= []).push(s);
+      let chosen = null;
+      q(el, "#slots").innerHTML = `<h3>Когда удобно?</h3>${Object.entries(byDay).map(([d, arr]) => `<div class="day-head">${d}</div><div class="slots">${arr.map((s) => `<button class="slot" data-st="${s.starts_at}">${ftime(s.starts_at)}</button>`).join("")}</div>`).join("")}
+        <label>Телефон</label><input id="ph" type="tel" placeholder="+7…" value="${esc(S.me.phone || "")}">
+        <label>Комментарий (опыт, стиль, пожелания)</label><textarea id="cm"></textarea>
+        <button class="btn primary" id="ok" disabled>Подтвердить время</button>`;
+      el.querySelectorAll("[data-st]").forEach((b) => b.onclick = () => { chosen = b.dataset.st; el.querySelectorAll(".slot").forEach((x) => x.classList.remove("on")); b.classList.add("on"); q(el, "#ok").disabled = false; haptic(); });
+      q(el, "#ok").onclick = async () => {
+        if (!val(el, "#ph")) return toast("Укажите телефон", true);
+        await run(() => api("cert_claim_time", { code, starts_at: chosen, phone: val(el, "#ph"), comment: val(el, "#cm") }), "Время выбрано!");
+        certViewSheet(code);
+      };
+    };
+  });
+}
 function certRedeem() {
   sheet(`<h2>Активировать сертификат</h2><label>Код</label><input id="c" placeholder="UF-XXXX-XXXX" style="text-transform:uppercase">
     <button class="btn primary" id="go">Активировать</button>`, (el) => {
-    q(el, "#go").onclick = async () => {
-      await run(() => api("cert_redeem", { code: val(el, "#c") }), "Сертификат активирован — менеджер свяжется с вами");
-      closeSheet();
-    };
+    q(el, "#go").onclick = () => { const c = val(el, "#c").trim(); if (c) certViewSheet(c); };
   });
 }
 
@@ -575,6 +632,8 @@ async function enrollSheet(pre) {
     };
     drawStu();
     if (pre.kind) q(el, "#kind").value = pre.kind;
+    if (pre.date) q(el, "#date").value = pre.date;
+    if (pre.amount === 0) q(el, "#amt").value = "0";
     const syncKind = () => { const k = val(el, "#kind"); q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата"; hour = null; q(el, "#slots").innerHTML = ""; q(el, "#go").disabled = true; };
     q(el, "#kind").onchange = syncKind; syncKind();
     q(el, "#find").onclick = async () => {
@@ -582,6 +641,7 @@ async function enrollSheet(pre) {
       const r = await run(() => api("free_slots", { teacher_id: val(el, "#t"), kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date") }));
       q(el, "#slots").innerHTML = (k === "subscription" ? `<p class="small muted">Даты: ${r.slots[0].dates.map((d) => fdate(d).slice(0, 5)).join(", ")}</p>` : "")
         + `<div class="slots">${r.slots.map((s) => `<button class="slot ${s.ok ? "" : "off"}" data-h="${s.hour}" ${s.ok ? "" : "disabled"} title="${(s.conflicts || []).join(", ")}">${s.hour}:00</button>`).join("")}</div>`;
+      if (pre.hour != null) { const hb = q(el, `#slots [data-h="${pre.hour}"]:not([disabled])`); if (hb) { hour = pre.hour; hb.classList.add("on"); q(el, "#go").disabled = false; } }
       q(el, "#slots").querySelectorAll("[data-h]").forEach((b) => b.onclick = () => { hour = Number(b.dataset.h); q(el, "#slots").querySelectorAll(".slot").forEach((x) => x.classList.remove("on")); b.classList.add("on"); q(el, "#go").disabled = false; });
     };
     q(el, "#go").onclick = async () => {
@@ -680,14 +740,45 @@ async function aHand(box) {
 }
 async function aCerts(box) {
   const list = await api("certificates_list");
+  const M = { cash: "нал", cashless: "безнал", online: "онлайн" };
   const K = { trial: "Пробный", subscription: "Абонемент", amount: "Сумма" };
   box.innerHTML = `<button class="btn" id="new">+ Выдать сертификат вручную</button>` + list.map((c) => `<div class="card"><div class="row between"><b>${K[c.kind]} · ${money(c.value)}</b>${chip(c.status)}</div>
     ${c.code ? `<p><code>${esc(c.code)}</code>${c.expires_on ? ` · до ${fdate(c.expires_on)}` : ""}</p>` : ""}
-    <p class="small muted">${c.recipient_name ? "Кому: " + esc(c.recipient_name) + " · " : ""}Покупатель: ${esc(uname(c.buyer))}${c.redeemer ? " · Активировал: " + esc(uname(c.redeemer)) : ""}</p></div>`).join("");
-  q(box, "#new").onclick = () => sheet(`<h2>Выдать сертификат</h2><label>Тип</label><select id="k"><option value="trial">Пробный</option><option value="subscription">Абонемент</option><option value="amount">Сумма</option></select>
-    <label>Сумма (для типа «Сумма»)</label><input id="v" type="number" value="20000"><label>Кому</label><input id="r"><button class="btn primary" id="go">Выдать</button>`, (el) => {
-    q(el, "#go").onclick = async () => { const c = await run(() => api("certificate_issue", { kind: val(el, "#k"), value: val(el, "#v"), recipient_name: val(el, "#r") })); sheet(`<h2>Готово</h2><p>Код: <code>${esc(c.code)}</code></p><button class="btn" id="x">Закрыть</button>`, (e2) => q(e2, "#x").onclick = () => { closeSheet(); renderAdmin(); }); };
+    <p class="small muted">${c.recipient_name ? "Кому: " + esc(c.recipient_name) + (c.recipient_username ? " @" + esc(c.recipient_username) : "") + " · " : ""}Оформил: ${esc(uname(c.buyer))}${c.payment_method ? " · " + M[c.payment_method] : ""}</p>
+    ${c.redeemer ? `<p class="small">Получатель: ${esc(uname(c.redeemer))}${ulink(c.redeemer)}${c.redeemer.phone ? " · " + esc(c.redeemer.phone) : ""}</p>` : ""}
+    ${c.preferred_at ? `<p>🕒 Выбрано время: <b>${fdt(c.preferred_at)}</b></p>${c.redeem_comment ? `<p class="small muted">${esc(c.redeem_comment)}</p>` : ""}` : ""}
+    <div class="row wrap">${c.code ? `<button class="btn sm" data-qr="${c.id}">QR и ссылка</button>` : ""}${c.receipt_path ? `<button class="btn sm ghost" data-rcpt="${c.id}">Чек</button>` : ""}${c.preferred_at && c.redeemer ? `<button class="btn sm primary" data-enr="${c.id}">Записать</button>` : ""}</div></div>`).join("");
+  box.querySelectorAll("[data-qr]").forEach((b) => b.onclick = () => certShareSheet(list.find((x) => x.id === b.dataset.qr)));
+  box.querySelectorAll("[data-rcpt]").forEach((b) => b.onclick = async () => { const r = await run(() => api("certificate_receipt_url", { id: b.dataset.rcpt })); if (r.url) { if (tg) tg.openLink(r.url); else window.open(r.url); } });
+  box.querySelectorAll("[data-enr]").forEach((b) => b.onclick = () => {
+    const c = list.find((x) => x.id === b.dataset.enr);
+    const d = new Date(c.preferred_at);
+    enrollSheet({ student: c.redeemer, kind: c.kind === "subscription" ? "subscription" : "trial", date: localDate(d), hour: Number(d.toLocaleString("en-GB", { timeZone: TZ, hour: "2-digit", hour12: false })), amount: 0 });
   });
+  q(box, "#new").onclick = () => {
+    let receipt = null;
+    const p = S.settings.prices;
+    sheet(`<h2>Выдать сертификат</h2>
+      <label>Тип</label><select id="k"><option value="trial">Пробный урок · ${money(p.lesson * p.trial_pct / 100)}</option><option value="subscription">Абонемент · ${money(p.subscription)}</option><option value="amount">На сумму</option></select>
+      <div id="sum" style="display:none"><label>Сумма, ₸</label><input id="v" type="number" value="20000"></div>
+      <label>Кому (имя)</label><input id="r">
+      <label>Telegram получателя (необязательно)</label><input id="u" placeholder="@nickname">
+      <p class="small muted">Если указать @nickname — открыть и использовать сертификат сможет только этот аккаунт.</p>
+      <label>Оплата</label><div class="seg"><button data-m="cash">Наличные</button><button data-m="cashless">Безнал</button></div>
+      <div id="rc" style="display:none"><button class="btn" id="att">Прикрепить чек (фото или PDF)</button><p class="small muted" id="rcn"></p></div>
+      <button class="btn primary" id="go">Выдать</button>`, (el) => {
+      let method = null;
+      q(el, "#k").onchange = () => q(el, "#sum").style.display = val(el, "#k") === "amount" ? "" : "none";
+      el.querySelectorAll("[data-m]").forEach((b) => b.onclick = () => { method = b.dataset.m; el.querySelectorAll("[data-m]").forEach((x) => x.classList.toggle("on", x === b)); q(el, "#rc").style.display = method === "cashless" ? "" : "none"; });
+      q(el, "#att").onclick = async () => { receipt = await pickFile(); if (receipt) q(el, "#rcn").textContent = "Чек прикреплён ✓"; };
+      q(el, "#go").onclick = async () => {
+        if (!method) return toast("Отметьте: наличные или безнал", true);
+        if (method === "cashless" && !receipt) return toast("Прикрепите чек", true);
+        const c = await run(() => api("certificate_issue", { kind: val(el, "#k"), value: val(el, "#v"), recipient_name: val(el, "#r"), recipient_username: val(el, "#u"), method, receipt: receipt && receipt.data, mime: receipt && receipt.mime }), "Сертификат выдан");
+        certShareSheet(c); renderAdmin();
+      };
+    });
+  };
 }
 async function aPeople(box) {
   const isF = S.role === "owner";
@@ -711,8 +802,12 @@ async function aPeople(box) {
     let t; q(box, "#sq").oninput = () => { S.sub.pq = val(box, "#sq"); clearTimeout(t); t = setTimeout(draw, 300); };
     await draw();
   } else if (S.sub.peopleTab === "teachers") {
-    const [list, setups] = await Promise.all([api("teachers_admin_list"), api("setups_list")]);
-    box.innerHTML = seg + `<p class="small muted">Новых преподавателей добавляет фаундер во вкладке «Доступы».</p>` + list.map((t) => `<div class="card" data-t="${t.user_id}">
+    const [list, setups, reqs] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list")]);
+    const approval = S.settings.team && S.settings.team.teacher_approval;
+    box.innerHTML = seg + `<button class="btn primary" id="addT">+ Добавить преподавателя</button>
+      ${!isF && approval ? `<p class="small muted">Новых преподавателей согласует фаундер.</p>` : ""}
+      ${reqs.length ? `<h3>На согласовании</h3>` + reqs.map((r) => `<div class="card"><b>${esc(uname(r.user))}</b>${ulink(r.user)}<p class="small muted">Предложил: ${esc(uname(r.by))}${r.note ? " · " + esc(r.note) : ""}</p>
+        ${isF ? `<div class="row"><button class="btn sm primary" data-ap="${r.id}">Одобрить</button><button class="btn sm danger" data-rj="${r.id}">Отклонить</button></div>` : `<span class="chip warn">ждёт фаундера</span>`}</div>`).join("") : ""}` + list.map((t) => `<div class="card" data-t="${t.user_id}">
       <label>Имя на сайте</label><input data-f="display_name" value="${esc(t.display_name || "")}">
       <label>Стиль</label><input data-f="style" value="${esc(t.style || "")}" placeholder="House, Techno…">
       <label>О себе</label><textarea data-f="bio">${esc(t.bio || "")}</textarea>
@@ -722,6 +817,9 @@ async function aPeople(box) {
       <label class="check"><input type="checkbox" data-f="active" ${t.active ? "checked" : ""}> Показывать и записывать</label>
       <button class="btn sm primary" data-save>Сохранить</button></div>`).join("");
     bindSeg();
+    q(box, "#addT").onclick = addTeacherSheet;
+    box.querySelectorAll("[data-ap]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_request_decide", { id: b.dataset.ap, approve: true }), "Преподаватель добавлен"); renderAdmin(); });
+    box.querySelectorAll("[data-rj]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_request_decide", { id: b.dataset.rj, approve: false }), "Отклонено"); renderAdmin(); });
     box.querySelectorAll("[data-t]").forEach((c) => q(c, "[data-save]").onclick = async () => {
       const p = { user_id: c.dataset.t };
       c.querySelectorAll("[data-f]").forEach((i) => p[i.dataset.f] = i.type === "checkbox" ? i.checked : i.value);
@@ -790,6 +888,25 @@ async function aPrices(box) {
   };
 }
 
+function addTeacherSheet() {
+  let picked = null;
+  sheet(`<h2>Добавить преподавателя</h2><p class="small muted">Человек должен хотя бы раз открыть бота @${esc(S.settings.bot || "")}.</p>
+    <label>Поиск</label><input id="sq" placeholder="Имя, @username или телефон"><div id="sr"></div>
+    <label>Комментарий для фаундера (необязательно)</label><input id="nt" placeholder="Стиль, опыт, на каком сетапе">
+    <button class="btn primary" id="go" disabled>Добавить</button>`, (el) => {
+    let t; q(el, "#sq").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
+      const r = await api("users_list", { q: val(el, "#sq") });
+      q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}${u.roles.includes("teacher") ? ' <span class="chip">уже препод</span>' : ""}</div>`).join("") || `<p class="small muted">Не найдено</p>`;
+      q(el, "#sr").querySelectorAll("[data-u]").forEach((d) => d.onclick = () => { picked = r.find((u) => u.id === d.dataset.u); q(el, "#sr").innerHTML = `<div class="card">${esc(uname(picked))}</div>`; q(el, "#go").disabled = false; });
+    }, 300); };
+    q(el, "#go").onclick = async () => {
+      const r = await run(() => api("teacher_add", { user_id: picked.id, note: val(el, "#nt") }));
+      toast(r.status === "added" ? "Преподаватель добавлен" : "Отправлено фаундеру на согласование");
+      closeSheet(); renderAdmin();
+    };
+  });
+}
+
 // ================= ФАУНДЕР =================
 async function aOwner(box) {
   S.sub.month ||= localDate().slice(0, 7);
@@ -817,11 +934,17 @@ async function aOwner(box) {
       <label>Название</label><input data-k="name" value="${esc(st.school.name)}"><label>Описание</label><textarea data-k="about">${esc(st.school.about)}</textarea>
       <label>Адрес</label><input data-k="address" value="${esc(st.school.address)}"><label>Контакты</label><input data-k="contacts" value="${esc(st.school.contacts)}">
       <button class="btn primary" data-save="school">Сохранить</button></div>
+    <div class="card" id="team"><h3>Команда</h3><label class="check"><input type="checkbox" id="appr" ${st.team && st.team.teacher_approval ? "checked" : ""}> Новых преподавателей от администратора согласует фаундер</label>
+      <button class="btn primary" id="saveTeam">Сохранить</button></div>
     <div class="card" id="pay"><h3>Реквизиты для оплаты</h3><textarea data-k="details">${esc(st.payment.details)}</textarea><button class="btn primary" data-save="payment">Сохранить</button></div>
     <div class="card" id="of"><h3>Оферта (версия ${st.offer.version})</h3><textarea data-k="text" style="min-height:160px">${esc(st.offer.text)}</textarea>
       <label class="check"><input type="checkbox" id="bump"> Новая версия — попросить всех принять заново</label><button class="btn primary" data-save="offer">Сохранить оферту</button></div>`;
   q(box, "#pm").onclick = () => { S.sub.month = shift(-1); renderAdmin(); };
   q(box, "#nm").onclick = () => { S.sub.month = shift(1); renderAdmin(); };
+  q(box, "#saveTeam").onclick = async () => {
+    await run(() => api("settings_set", { key: "team", value: { ...(st.team || {}), teacher_approval: q(box, "#appr").checked } }), "Сохранено");
+    const me = await api("me"); S.settings = me.settings;
+  };
   const cardOf = { prices: "#pr", schedule: "#sc", school: "#sch", payment: "#pay", offer: "#of" };
   box.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
     const key = b.dataset.save; const c = q(box, cardOf[key]);
@@ -845,11 +968,12 @@ async function renderMe() {
     <label>Телефон</label><div class="row"><input id="ph" type="tel" value="${esc(S.me.phone || "")}" placeholder="+7…"><button class="btn sm" id="sv">OK</button></div>
     <h2>История покупок</h2>${pays.map((p) => `<div class="card"><div class="row between"><span>${PURPOSE[p.purpose]}</span>${chip(p.status)}</div>
       ${["awaiting_receipt", "rejected"].includes(p.status) ? payBlock(p) : `<p class="small muted">${money(p.amount)} · ${fdt(p.created_at)}</p>`}</div>`).join("") || `<p class="muted">Оплат пока не было</p>`}
-    ${certs.length ? `<h2>Мои сертификаты</h2>` + certs.map((c) => `<div class="card"><div class="row between"><b>${money(c.value)}</b>${chip(c.status)}</div>${c.code ? `<p>Код: <code>${esc(c.code)}</code></p>` : ""}${c.recipient_name ? `<p class="small muted">Для: ${esc(c.recipient_name)}</p>` : ""}</div>`).join("") : ""}
+    ${certs.length ? `<h2>Мои сертификаты</h2>` + certs.map((c) => `<div class="card"><div class="row between"><b>${money(c.value)}</b>${chip(c.status)}</div>${c.code ? `<p>Код: <code>${esc(c.code)}</code></p>` : ""}${c.recipient_name ? `<p class="small muted">Для: ${esc(c.recipient_name)}</p>` : ""}${c.code && c.status === "active" ? `<button class="btn sm" data-myqr="${c.id}">QR и ссылка для получателя</button>` : ""}</div>`).join("") : ""}
     <h2>Документы</h2><button class="btn ghost" id="offer">Публичная оферта</button>`;
   bindPay($app);
   q($app, "#sv").onclick = async () => { await run(() => api("profile_update", { phone: val($app, "#ph") }), "Сохранено"); S.me.phone = val($app, "#ph"); };
   const sw = q($app, "#sw"); if (sw) sw.onclick = rolePicker;
+  $app.querySelectorAll("[data-myqr]").forEach((b) => b.onclick = () => certShareSheet(certs.find((x) => x.id === b.dataset.myqr)));
   $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = async () => { await run(() => api("refund_confirm", { id: b.dataset.rc }), "Спасибо! Возврат закрыт"); renderMe(); });
   q($app, "#offer").onclick = () => sheet(`<h2>Оферта</h2><div class="pre small">${esc(S.settings.offer.text)}</div>`);
 }
@@ -866,6 +990,9 @@ async function renderMe() {
     S.me = me.user; S.teacher = me.teacher; S.settings = me.settings; S.info = info;
     const rs = myRoles();
     if (rs.length > 1) rolePicker(); else startRole(rs[0]);
+    const sp = (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
+    const certCode = new URLSearchParams(location.search).get("cert") || (sp.startsWith("cert_") ? sp.slice(5) : "");
+    if (certCode) certViewSheet(certCode);
   } catch (e) {
     $app.innerHTML = `<div class="splash"><div class="logo">UNDER<span>FOUND</span></div><p class="muted">${esc(e.message)}</p></div>`;
   }

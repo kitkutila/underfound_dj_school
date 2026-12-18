@@ -125,7 +125,39 @@ function genCode() {
   return c;
 }
 function publicSettings(s: any) {
-  return { school: s.school, schedule: s.schedule, prices: s.prices, payment: s.payment, offer: s.offer };
+  return { school: s.school, schedule: s.schedule, prices: s.prices, payment: s.payment, offer: s.offer, team: s.team ?? { teacher_approval: true }, bot: s.internal?.bot_username ?? null };
+}
+async function makeTeacher(userId: string) {
+  const { data: u } = await db.from("users").select("*").eq("id", userId).single();
+  if (!u.roles.includes("teacher")) await db.from("users").update({ roles: [...u.roles, "teacher"] }).eq("id", userId);
+  const { data: t } = await db.from("teachers").select("user_id").eq("user_id", userId).maybeSingle();
+  if (!t) await db.from("teachers").insert({ user_id: userId, display_name: uname(u) });
+  else await db.from("teachers").update({ active: true }).eq("user_id", userId);
+  return u;
+}
+/** Свободные слоты для выбора времени по сертификату: есть хотя бы один свободный преподаватель */
+async function certSlots(s: any) {
+  const { data: teachers } = await db.from("teachers").select("user_id,setup_id").eq("active", true);
+  const today = local(new Date()).date, end = addDays(today, 21);
+  const busy = await busyIn(new Date().toISOString(), localToUtc(addDays(end, 1), 0).toISOString());
+  const out: { starts_at: string; label: string }[] = [];
+  for (let d = addDays(today, 1); d <= end; d = addDays(d, 1)) {
+    if (!s.schedule.school_days.includes(weekdayOf(d))) continue;
+    for (const h of startHours(s)) {
+      const st = localToUtc(d, h);
+      let ok = false;
+      for (const t of teachers ?? []) {
+        if (lessonFree(s, busy, t.user_id, t.setup_id, st) && await teacherAvailable(t.user_id, weekdayOf(d), h, s)) { ok = true; break; }
+      }
+      if (ok) out.push({ starts_at: st.toISOString(), label: fmtDateTime(st) });
+    }
+  }
+  return out;
+}
+async function certPublic(code: string) {
+  const { data: c } = await db.from("certificates").select("*").eq("code", String(code || "").trim().toUpperCase()).maybeSingle();
+  if (!c || !c.code) fail("Сертификат не найден", 404);
+  return c;
 }
 
 // ---------- Действия ----------
@@ -244,6 +276,33 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async my_certificates({ user }) {
     const { data } = await db.from("certificates").select("*").eq("buyer_id", user.id).order("created_at", { ascending: false });
     return data;
+  },
+  async cert_view({ user, p }) {
+    const c = await certPublic(p.code);
+    const expired = c.expires_on && c.expires_on < local(new Date()).date;
+    const forOther = !!(c.recipient_username && (user.username ?? "").toLowerCase() !== c.recipient_username.toLowerCase());
+    return {
+      code: c.code, kind: c.kind, value: c.value, recipient_name: c.recipient_name, recipient_username: c.recipient_username,
+      status: expired && c.status === "active" ? "expired" : c.status, expires_on: c.expires_on, preferred_at: c.preferred_at,
+      mine: c.redeemed_by === user.id, for_other: forOther,
+    };
+  },
+  async cert_slots({ user, s, p }) {
+    await certPublic(p.code);
+    return { slots: await certSlots(s) };
+  },
+  async cert_claim_time({ user, s, p }) {
+    const c = await certPublic(p.code);
+    if (c.status !== "active") fail(c.status === "redeemed" ? "Сертификат уже использован" : "Сертификат не активен");
+    if (c.expires_on && c.expires_on < local(new Date()).date) fail("Срок действия сертификата истёк");
+    if (c.recipient_username && (user.username ?? "").toLowerCase() !== c.recipient_username.toLowerCase()) fail(`Сертификат выписан на @${c.recipient_username}`, 403);
+    const slots = await certSlots(s);
+    if (!slots.some((x) => x.starts_at === p.starts_at)) fail("Это время уже занято, выберите другое");
+    await db.from("certificates").update({ status: "redeemed", redeemed_by: user.id, redeemed_at: new Date().toISOString(), preferred_at: p.starts_at, redeem_comment: p.comment || null }).eq("id", c.id);
+    if (p.phone) await db.from("users").update({ phone: p.phone }).eq("id", user.id);
+    const kindRu = { trial: "пробный урок", subscription: "абонемент", amount: `${c.value.toLocaleString("ru-RU")} ₸` }[c.kind as string];
+    await notifyStaff(`🎁 По сертификату ${esc(c.code)} (${kindRu}) выбрано время: <b>${fmtDateTime(p.starts_at)}</b>\n${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}${p.phone ? " · " + esc(p.phone) : ""}${p.comment ? "\n" + esc(p.comment) : ""}\nНазначьте преподавателя: Панель → Сертификаты.`);
+    return { ok: true };
   },
   async cert_redeem({ user, p }) {
     const code = String(p.code || "").trim().toUpperCase();
@@ -424,10 +483,37 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const roles: string[] = (p.roles ?? []).filter((r: string) => ["student", "teacher", "admin", "owner"].includes(r));
     if (p.user_id === user.id && !roles.includes("owner")) fail("Нельзя снять с себя роль фаундера");
     await db.from("users").update({ roles }).eq("id", p.user_id);
-    if (roles.includes("teacher")) {
-      const { data: t } = await db.from("teachers").select("user_id").eq("user_id", p.user_id).maybeSingle();
-      if (!t) { const { data: u } = await db.from("users").select("*").eq("id", p.user_id).single(); await db.from("teachers").insert({ user_id: p.user_id, display_name: uname(u) }); }
-    }
+    if (roles.includes("teacher")) await makeTeacher(p.user_id);
+    return { ok: true };
+  },
+  async teacher_add({ user, s, p }) {
+    need(user, "admin", "owner");
+    const { data: u } = await db.from("users").select("*").eq("id", p.user_id).maybeSingle();
+    if (!u) fail("Пользователь не найден");
+    if (u.roles.includes("teacher")) fail("Уже преподаватель");
+    const needApproval = (s.team?.teacher_approval ?? true) && !has(user, "owner");
+    if (!needApproval) { await makeTeacher(u.id); await notifyUser(u.id, "🎧 Вас добавили преподавателем UNDERFOUND. Откройте приложение и выберите роль «Преподаватель»."); return { status: "added" }; }
+    const { data: ex } = await db.from("teacher_requests").select("id").eq("user_id", u.id).eq("status", "pending").maybeSingle();
+    if (ex) fail("Заявка уже на согласовании у фаундера");
+    await db.from("teacher_requests").insert({ user_id: u.id, requested_by: user.id, note: p.note || null });
+    const { data: owners } = await db.from("users").select("id").contains("roles", ["owner"]);
+    for (const o of owners ?? []) await notifyUser(o.id, `🧑‍🏫 ${esc(uname(user))} предлагает добавить преподавателя: <b>${esc(uname(u))}</b>${u.username ? " @" + esc(u.username) : ""}${p.note ? "\n" + esc(p.note) : ""}\nСогласуйте: Панель → Команда → Преподаватели.`);
+    return { status: "pending" };
+  },
+  async teacher_requests_list({ user }) {
+    need(user, "admin", "owner");
+    const { data } = await db.from("teacher_requests").select("*, user:users!teacher_requests_user_id_fkey(id,first_name,last_name,username,phone), by:users!teacher_requests_requested_by_fkey(first_name,last_name,username)")
+      .eq("status", "pending").order("created_at");
+    return data;
+  },
+  async teacher_request_decide({ user, p }) {
+    need(user, "owner");
+    const { data: r } = await db.from("teacher_requests").select("*").eq("id", p.id).single();
+    if (r.status !== "pending") fail("Заявка уже рассмотрена");
+    await db.from("teacher_requests").update({ status: p.approve ? "approved" : "rejected", decided_by: user.id, decided_at: new Date().toISOString() }).eq("id", r.id);
+    const { data: u } = await db.from("users").select("*").eq("id", r.user_id).single();
+    if (p.approve) { await makeTeacher(r.user_id); await notifyUser(r.user_id, "🎧 Вас добавили преподавателем UNDERFOUND. Откройте приложение и выберите роль «Преподаватель»."); }
+    if (r.requested_by) await notifyUser(r.requested_by, `${p.approve ? "✅ Фаундер одобрил" : "❌ Фаундер отклонил"} преподавателя ${esc(uname(u))}.`);
     return { ok: true };
   },
   async teachers_admin_list({ user }) {
@@ -645,15 +731,35 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async certificates_list({ user }) {
     need(user, "admin", "owner");
-    const { data } = await db.from("certificates").select("*, buyer:users!certificates_buyer_id_fkey(first_name,last_name,username), redeemer:users!certificates_redeemed_by_fkey(first_name,last_name,username)").order("created_at", { ascending: false }).limit(100);
+    const { data } = await db.from("certificates").select("*, buyer:users!certificates_buyer_id_fkey(first_name,last_name,username), redeemer:users!certificates_redeemed_by_fkey(id,first_name,last_name,username,phone)").order("created_at", { ascending: false }).limit(100);
     return data;
   },
   async certificate_issue({ user, s, p }) {
     need(user, "admin", "owner");
     const value = p.kind === "trial" ? price(s, "trial") : p.kind === "subscription" ? price(s, "subscription") : Number(p.value);
+    if (!(value > 0)) fail("Укажите сумму");
+    if (!["cash", "cashless"].includes(p.method)) fail("Отметьте способ оплаты: нал или безнал");
+    if (p.method === "cashless" && !p.receipt) fail("Для безнала прикрепите чек");
     const code = genCode();
-    const { data } = await db.from("certificates").insert({ kind: p.kind, value, recipient_name: p.recipient_name || null, status: "active", code, expires_on: addDays(local(new Date()).date, 180), buyer_id: user.id }).select("*").single();
-    return data;
+    const recipientUsername = String(p.recipient_username || "").trim().replace(/^@/, "") || null;
+    const { data: cert, error } = await db.from("certificates").insert({
+      kind: p.kind, value, recipient_name: p.recipient_name || null, recipient_username: recipientUsername, status: "active", code,
+      expires_on: addDays(local(new Date()).date, 180), buyer_id: user.id, issued_by: user.id, payment_method: p.method,
+    }).select("*").single();
+    if (error) throw error;
+    let receiptPath: string | null = null;
+    if (p.receipt) { receiptPath = `certificates/${cert.id}.${extOf(p.mime)}`; await uploadFile(receiptPath, p.receipt, p.mime); }
+    const { data: pay } = await db.from("payments").insert({
+      user_id: user.id, purpose: "certificate", ref_id: cert.id, amount: value, status: "approved", method: p.method,
+      receipt_path: receiptPath, reviewed_by: user.id, reviewed_at: new Date().toISOString(),
+    }).select("*").single();
+    await db.from("certificates").update({ payment_id: pay.id, receipt_path: receiptPath }).eq("id", cert.id);
+    return { ...cert, receipt_path: receiptPath };
+  },
+  async certificate_receipt_url({ user, p }) {
+    need(user, "admin", "owner");
+    const { data } = await db.from("certificates").select("receipt_path").eq("id", p.id).single();
+    return { url: await signed(data?.receipt_path) };
   },
 
   // ===== Владелец =====
@@ -697,7 +803,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async settings_set({ user, p }) {
     need(user, "owner", "admin");
-    if (!["school", "schedule", "prices", "payment", "offer", "bootstrap"].includes(p.key)) fail("Нельзя менять этот раздел");
+    if (!["school", "schedule", "prices", "payment", "offer", "bootstrap", "team"].includes(p.key)) fail("Нельзя менять этот раздел");
     if (p.key !== "prices" && !has(user, "owner")) fail("Этот раздел меняет только фаундер", 403);
     await db.from("settings").upsert({ key: p.key, value: p.value }); return { ok: true };
   },

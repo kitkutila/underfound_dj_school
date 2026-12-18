@@ -28,16 +28,16 @@ function bindOffers(box, props, reqs) {
   const find = (id) => props.find((x) => x.id === id);
   box.querySelectorAll("[data-psend]").forEach((b) => b.onclick = () => sendProposal(b.dataset.psend));
   box.querySelectorAll("[data-pedit]").forEach((b) => b.onclick = () => { const x = find(b.dataset.pedit); offerBuilder({ draft: x, student: x.student, kind: x.kind }); });
-  box.querySelectorAll("[data-plink]").forEach((b) => b.onclick = () => { const x = find(b.dataset.plink); linkSheet({ code: x.code, link: botLink(x.code), dm: !!x.student_id, username: x.student_username || (x.student && x.student.username), title: "Ссылка на предложение" }); });
+  box.querySelectorAll("[data-plink]").forEach((b) => b.onclick = () => { const x = find(b.dataset.plink); offerLinkSheet({ code: x.code, link: botLink(x.code), dm: !!x.student_id, username: x.student_username || (x.student && x.student.username), title: "Ссылка на предложение" }); });
   box.querySelectorAll("[data-pcx]").forEach((b) => b.onclick = async () => { await run(() => api("proposal_cancel", { id: b.dataset.pcx }), "Предложение снято"); renderAdmin(); });
   box.querySelectorAll("[data-rqx]").forEach((b) => b.onclick = async () => { await run(() => api("indiv_request_cancel", { id: b.dataset.rqx }), "Заявка отменена"); renderAdmin(); });
 }
 async function sendProposal(id) {
   const r = await run(() => api("proposal_send", { id }));
-  linkSheet({ ...r, link: r.link, title: "Предложение отправлено" });
+  offerLinkSheet({ ...r, link: r.link, title: "Предложение отправлено" });
   renderAdmin();
 }
-function linkSheet({ code, link, dm, username, title }) {
+function offerLinkSheet({ code, link, dm, username, title }) {
   const text = `Привет! Подготовили для тебя предложение UNDERFOUND со сметой и оплатой: ${link}`;
   sheet(`<h2>${title}</h2>
     ${dm ? `<p>Резиденту ушло сообщение в бот с кнопкой «Открыть предложение».</p><p class="small muted">Если нужно, продублируйте ссылку сами:</p>`

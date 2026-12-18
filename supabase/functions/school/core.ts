@@ -26,7 +26,7 @@ export function json(data: unknown, status = 200) {
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
-export const fail = (msg: string, status = 400): never => { throw new HttpError(status, msg); };
+export function fail(msg: string, status = 400): never { throw new HttpError(status, msg); }
 
 // ---------- Время ----------
 /** Локальная дата (Алматы) YYYY-MM-DD + час → Date (UTC) */

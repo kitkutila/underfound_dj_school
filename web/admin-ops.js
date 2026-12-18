@@ -241,6 +241,7 @@ function mergeSheet(keep, done) {
 async function drawDupes(box) {
   let groups = [];
   try { groups = await api("users_dupes"); } catch (_) { return; }
+  if (!Array.isArray(groups)) return;
   const two = groups.filter((g) => g.users.length === 2);
   box.innerHTML = two.map((g, i) => {
     const [a, b] = g.users, both = a.tg_id && b.tg_id;

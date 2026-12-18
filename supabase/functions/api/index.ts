@@ -245,13 +245,45 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const conflict = busy.rentals.some((r: any) => (!r.setup_id || r.setup_id === sid) && overlap(start.getTime(), end.getTime(), new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
       || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), end.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + slotMs));
     if (conflict) fail("Это время уже занято");
-    const amount = price(s, "rental", n);
+    // Доп. оборудование
+    const extraIds: string[] = Array.isArray(p.extras) ? p.extras : [];
+    const { data: exRows } = extraIds.length ? await db.from("rental_extras").select("*").in("id", extraIds).eq("active", true) : { data: [] };
+    const extras = (exRows ?? []).map((x: any) => ({ id: x.id, name: x.name, price: x.price_type === "per_hour" ? x.price * n : x.price, price_type: x.price_type }));
+    const amount = price(s, "rental", n) + extras.reduce((sum: number, x: any) => sum + x.price, 0);
     const holdUntil = new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString();
-    const { data: rental, error } = await db.from("rentals").insert({ renter_id: user.id, setup_id: sid, starts_at: start.toISOString(), ends_at: end.toISOString(), amount, note: p.note || null, hold_expires_at: holdUntil }).select("*").single();
+    const { data: rental, error } = await db.from("rentals").insert({ renter_id: user.id, setup_id: sid, starts_at: start.toISOString(), ends_at: end.toISOString(), amount, extras, note: p.note || null, hold_expires_at: holdUntil }).select("*").single();
     if (error) throw error;
     const pay = await createPayment(user.id, "rental", amount, rental.id);
     await db.from("rentals").update({ payment_id: pay.id }).eq("id", rental.id);
     return { rental: { ...rental, payment_id: pay.id }, payment: pay };
+  },
+  async rental_extras_list() {
+    const { data } = await db.from("rental_extras").select("id,name,description,price,price_type").eq("active", true).order("sort").order("name");
+    return data;
+  },
+  async rental_extras_admin({ user }) {
+    need(user, "admin", "owner");
+    const { data } = await db.from("rental_extras").select("*").order("sort").order("name");
+    return data;
+  },
+  async rental_extra_upsert({ user, p }) {
+    need(user, "admin", "owner");
+    if (!p.name) fail("Укажите название");
+    const row = { name: p.name, description: p.description || null, price: Math.max(0, Number(p.price) || 0), price_type: p.price_type === "per_hour" ? "per_hour" : "per_rental", active: p.active !== false };
+    if (p.id) await db.from("rental_extras").update(row).eq("id", p.id); else await db.from("rental_extras").insert(row);
+    return { ok: true };
+  },
+  async rental_rate({ user, p }) {
+    const { data: r } = await db.from("rentals").select("*, setup:setups(name)").eq("id", p.id).maybeSingle();
+    if (!r || r.renter_id !== user.id) fail("Бронь не найдена", 404);
+    if (r.status !== "confirmed" || new Date(r.ends_at).getTime() > Date.now()) fail("Оценить можно после окончания аренды");
+    if (r.rating) fail("Вы уже оценили эту аренду");
+    const rating = Math.round(Number(p.rating));
+    if (!(rating >= 1 && rating <= 5)) fail("Поставьте оценку от 1 до 5");
+    await db.from("rentals").update({ rating, rating_comment: p.comment || null, rated_at: new Date().toISOString() }).eq("id", r.id);
+    const stars = "★".repeat(rating) + "☆".repeat(5 - rating);
+    await notifyStaff(`${rating <= 3 ? "⚠️ Низкая оценка аренды" : "⭐️ Оценка аренды"}: ${stars}\n${esc(uname(user))} · ${fmtDateTime(r.starts_at)}${r.setup ? " · " + esc(r.setup.name) : ""}${p.comment ? "\n«" + esc(p.comment) + "»" : ""}`);
+    return { ok: true };
   },
   async my_rentals({ user }) {
     const { data } = await db.from("rentals").select("*, setup:setups(name), payment:payments!rentals_payment_id_fkey(id,status,amount,reject_reason)").eq("renter_id", user.id).order("starts_at", { ascending: false }).limit(30);

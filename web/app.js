@@ -447,13 +447,16 @@ function rentalsHtml(mine, head) {
   const list = (mine || []).filter((r) => !["cancelled", "expired"].includes(r.status));
   if (!list.length) return "";
   return head + list.map((r) => `<div class="card"><div class="row between"><b>Студия · ${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
-      <p class="small muted">${r.setup ? esc(r.setup.name) + " · " : ""}${money(r.amount)}${r.note ? " · " + esc(r.note) : ""}</p>
+      <p class="small muted">${r.setup ? esc(r.setup.name) + " · " : ""}${money(r.amount)}</p>
+      ${(r.extras || []).length ? `<p class="small">+ ${r.extras.map((x) => esc(x.name)).join(", ")}</p>` : ""}${r.note ? `<p class="small muted pre">${esc(r.note)}</p>` : ""}
+      ${r.status === "confirmed" && new Date(r.ends_at) < new Date() ? (r.rating ? `<p class="small">Ваша оценка: <span style="color:var(--accent)">${starsTxt(r.rating)}</span></p>` : `<button class="btn sm primary" data-rate="${r.id}">Оценить аренду</button>`) : ""}
       ${["hold", "pending"].includes(r.status) && r.payment ? payBlock({ ...r.payment }) : ""}
       ${r.status === "confirmed" && new Date(r.ends_at) > new Date(Date.now() - 12 * 3600e3) ? `<div class="row wrap"><button class="btn sm" data-hin="${r.id}">Приёмка</button><button class="btn sm" data-hout="${r.id}">Сдача</button><button class="btn sm ghost" data-eq>Проблема с оборудованием</button></div>` : ""}
       ${["hold", "pending"].includes(r.status) ? `<button class="btn sm danger" data-rc="${r.id}">Отменить бронь</button>` : ""}</div>`).join("");
 }
 function bindRentals(root, mine, after) {
   bindPay(root, after);
+  root.querySelectorAll("[data-rate]").forEach((b) => b.onclick = () => rateSheet(mine.find((x) => x.id === b.dataset.rate), after));
   root.querySelectorAll("[data-hin]").forEach((b) => b.onclick = () => handoverSheet("checkin", { rental_id: b.dataset.hin }));
   root.querySelectorAll("[data-hout]").forEach((b) => b.onclick = () => handoverSheet("checkout", { rental_id: b.dataset.hout }));
   root.querySelectorAll("[data-eq]").forEach((b) => b.onclick = equipmentSheet);
@@ -485,18 +488,24 @@ async function renderSchedule() {
 async function renderRent() {
   const sc = S.settings.schedule;
   const days = []; for (let i = 0, d = localDate(); days.length < 9 && i < 40; i++, d = addDays(d, 1)) if (sc.rental_days.includes(wd(d))) days.push(d);
-  S.sub.rentDay ||= days[0];
+  if (!days.includes(S.sub.rentDay)) S.sub.rentDay = days[0];
   const setups = S.info.setups || [];
   if (!setups.some((x) => x.id === S.sub.rentSetup)) S.sub.rentSetup = setups[0] && setups[0].id;
+  S.sub.rentExtras ||= [];
   const segPos = saveSegs();
-  const mine = await api("my_rentals").catch(() => []);
+  const [mine, extras] = await Promise.all([api("my_rentals").catch(() => []), api("rental_extras_list").catch(() => [])]);
+  S.sub.rentExtras = S.sub.rentExtras.filter((id) => extras.some((x) => x.id === id));
+  const cur = setups.find((x) => x.id === S.sub.rentSetup);
   $app.innerHTML = `${S.role === "student" ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← ${S.sub.rentBack === "sched" ? "Расписание" : "Витрина"}</button>` : ""}<h1>Аренда студии</h1>
     <p class="muted small">Пт–Вс, почасово. Минимум ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
-    <label>Сетап</label>
-    ${setups.length ? `<div class="seg">${setups.map((x) => `<button data-su="${x.id}" class="${x.id === S.sub.rentSetup ? "on" : ""}">${esc(x.name)}</button>`).join("")}</div>
-      ${(() => { const cur = setups.find((x) => x.id === S.sub.rentSetup); return cur && cur.description ? `<p class="small muted">${esc(cur.description)}</p>` : ""; })()}` : `<p class="muted">Сетапы ещё не добавлены.</p>`}
-    <label>День</label>
+    <label>1. День</label>
     <div class="seg">${days.map((d) => `<button data-d="${d}" class="${d === S.sub.rentDay ? "on" : ""}">${WD[wd(d)]} ${fdate(d).slice(0, 5)}</button>`).join("")}</div>
+    <label>2. Сетап</label>
+    ${setups.length ? `<div class="seg">${setups.map((x) => `<button data-su="${x.id}" class="${x.id === S.sub.rentSetup ? "on" : ""}">${esc(x.name)}</button>`).join("")}</div>
+      ${cur && cur.description ? `<p class="small muted">${esc(cur.description)}</p>` : ""}` : `<p class="muted">Сетапы ещё не добавлены.</p>`}
+    ${extras.length ? `<label>3. Доп. оборудование</label><div class="card" style="padding:6px 14px">${extras.map((x) => `<label class="check"><input type="checkbox" data-ex="${x.id}" ${S.sub.rentExtras.includes(x.id) ? "checked" : ""}>
+      <span style="flex:1">${esc(x.name)}${x.description ? `<br><span class="small muted">${esc(x.description)}</span>` : ""}</span><b class="small">+${money(x.price)}${x.price_type === "per_hour" ? "/ч" : ""}</b></label>`).join("")}</div>` : ""}
+    <label>${extras.length ? 4 : 3}. Время</label>
     <div id="grid" class="muted">Загрузка…</div>
     <div id="form"></div>
     ${S.role === "student" ? "" : rentalsHtml(mine, "<h2>Мои брони</h2>")}`;
@@ -509,31 +518,59 @@ async function renderRent() {
   if (!S.sub.rentSetup) { q($app, "#grid").textContent = ""; return; }
   const sl = await api("rental_slots", { date: S.sub.rentDay, setup_id: S.sub.rentSetup });
   let start = null, hours = sc.min_rental_hours;
+  const extrasSum = () => extras.filter((x) => S.sub.rentExtras.includes(x.id)).reduce((s, x) => s + (x.price_type === "per_hour" ? x.price * hours : x.price), 0);
+  $app.querySelectorAll("[data-ex]").forEach((c) => c.onchange = () => {
+    S.sub.rentExtras = c.checked ? [...S.sub.rentExtras, c.dataset.ex] : S.sub.rentExtras.filter((id) => id !== c.dataset.ex);
+    draw();
+  });
   const draw = () => {
+    const note = q($app, "#note") ? val($app, "#note") : "";
     q($app, "#grid").innerHTML = `<div class="slots">${sl.hours.map((h) => {
       const inSel = start != null && h.hour >= start && h.hour < start + hours;
       return `<button class="slot ${h.free ? "" : "off"} ${inSel ? "on" : ""}" data-h="${h.hour}" ${h.free ? "" : "disabled"}>${String(h.hour).padStart(2, "0")}:00</button>`;
     }).join("")}</div>`;
     q($app, "#grid").querySelectorAll("[data-h]").forEach((b) => b.onclick = () => { start = Number(b.dataset.h); haptic(); draw(); });
-    const okRange = start != null && sl.hours.filter((h) => h.hour >= start && h.hour < start + hours).length === hours && sl.hours.filter((h) => h.hour >= start && h.hour < start + hours).every((h) => h.free);
+    const span = start == null ? [] : sl.hours.filter((h) => h.hour >= start && h.hour < start + hours);
+    const okRange = start != null && span.length === hours && span.every((h) => h.free);
+    const ex = extrasSum();
     q($app, "#form").innerHTML = start == null ? `<p class="small muted">Выберите время начала.</p>` : `<div class="card">
       <div class="row between"><span>Часов</span><div class="row"><button class="btn sm ghost" id="m">−</button><b>${hours}</b><button class="btn sm ghost" id="p">+</button></div></div>
-      <p>${String(start).padStart(2, "0")}:00 – ${String(start + hours).padStart(2, "0")}:00 · <b>${money(hours * sl.rental_hour)}</b></p>
+      <p>${String(start).padStart(2, "0")}:00 – ${String(start + hours).padStart(2, "0")}:00</p>
+      <div class="row between small"><span class="muted">Студия, ${hours} ч</span><span>${money(hours * sl.rental_hour)}</span></div>
+      ${ex ? `<div class="row between small"><span class="muted">Доп. оборудование</span><span>${money(ex)}</span></div>` : ""}
+      <div class="row between" style="margin-top:6px"><b>Итого</b><b>${money(hours * sl.rental_hour + ex)}</b></div>
       ${okRange ? "" : `<p class="small" style="color:var(--danger)">В выбранном интервале есть занятые часы</p>`}
-      <label>Комментарий</label><input id="note" placeholder="Запись микса, подготовка к сету…">
+      <label>Комментарий</label><textarea id="note" placeholder="Что планируете: запись микса, подготовка к сету, свои пожелания…">${esc(note)}</textarea>
       <button class="btn primary" id="book" ${okRange ? "" : "disabled"}>Забронировать</button></div>`;
     if (start == null) return;
     q($app, "#m").onclick = () => { hours = Math.max(sl.min_hours, hours - 1); draw(); };
     q($app, "#p").onclick = () => { hours += 1; draw(); };
     q($app, "#book").onclick = async () => {
       if (!(await ensureOffer())) return;
-      const r = await run(() => api("rental_create", { date: S.sub.rentDay, setup_id: S.sub.rentSetup, start_hour: start, hours, note: val($app, "#note") }));
+      const r = await run(() => api("rental_create", { date: S.sub.rentDay, setup_id: S.sub.rentSetup, start_hour: start, hours, extras: S.sub.rentExtras, note: val($app, "#note") }));
+      S.sub.rentExtras = [];
       sheet(`<h2>Бронь создана</h2><p>${fdt(r.rental.starts_at)} – ${ftime(r.rental.ends_at)}</p><p class="small muted">Загрузите чек в течение ${sc.hold_minutes} мин, иначе бронь снимется.</p>${payBlock(r.payment)}`, (el) => bindPay(el, renderRent));
       renderRent();
     };
   };
   draw();
 }
+
+function rateSheet(r, after) {
+  let rating = 0;
+  sheet(`<h2>Как прошла аренда?</h2><p class="muted small">${fdt(r.starts_at)}–${ftime(r.ends_at)}${r.setup ? " · " + esc(r.setup.name) : ""}</p>
+    <div class="row" style="justify-content:center;gap:6px;margin:14px 0" id="stars">${[1, 2, 3, 4, 5].map((n) => `<button data-st="${n}" style="background:none;border:0;font-size:36px;color:var(--line);cursor:pointer">★</button>`).join("")}</div>
+    <label>Комментарий</label><textarea id="cm" placeholder="Что понравилось, что улучшить"></textarea>
+    <button class="btn primary" id="go" disabled>Отправить оценку</button>`, (el) => {
+    el.querySelectorAll("[data-st]").forEach((b) => b.onclick = () => {
+      rating = Number(b.dataset.st); haptic();
+      el.querySelectorAll("[data-st]").forEach((x) => x.style.color = Number(x.dataset.st) <= rating ? "var(--accent)" : "var(--line)");
+      q(el, "#go").disabled = false;
+    });
+    q(el, "#go").onclick = async () => { await run(() => api("rental_rate", { id: r.id, rating, comment: val(el, "#cm") }), "Спасибо за оценку!"); closeSheet(); after(); };
+  });
+}
+const starsTxt = (n) => "★".repeat(n) + "☆".repeat(5 - n);
 
 // ================= ПРИЁМКА / ОБОРУДОВАНИЕ =================
 function handoverSheet(kind, ref) {
@@ -788,10 +825,26 @@ async function aSched(box) {
   q(box, "#nw").onclick = () => { S.sub.week = addDays(from, 7); renderAdmin(); };
 }
 async function aRentals(box) {
-  const list = await api("rentals_list");
-  box.innerHTML = list.map((r) => `<div class="card"><div class="row between"><b>${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
-    <p>${esc(uname(r.renter))}${ulink(r.renter)}${r.setup ? " · " + esc(r.setup.name) : ""} · ${money(r.amount)} · оплата: ${chip(r.payment ? r.payment.status : "—")}</p>${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ""}
+  const [list, extras] = await Promise.all([api("rentals_list"), api("rental_extras_admin")]);
+  const exHtml = `<div class="card"><div class="row between"><h3 style="margin:0">Доп. оборудование</h3><button class="btn sm" id="exAdd">+ Добавить</button></div>
+    ${extras.map((x) => `<div class="list-item row between"><span>${esc(x.name)} · ${money(x.price)}${x.price_type === "per_hour" ? "/ч" : " за аренду"}${x.active ? "" : ' <span class="chip">скрыто</span>'}</span><button class="btn sm ghost" data-exe="${x.id}">Изменить</button></div>`).join("") || `<p class="small muted">Пока ничего — арендатор этот блок не видит.</p>`}</div>`;
+  box.innerHTML = exHtml + `<h3>Брони</h3>` + list.map((r) => `<div class="card"><div class="row between"><b>${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
+    <p>${esc(uname(r.renter))}${ulink(r.renter)}${r.setup ? " · " + esc(r.setup.name) : ""} · ${money(r.amount)} · оплата: ${chip(r.payment ? r.payment.status : "—")}</p>
+    ${(r.extras || []).length ? `<p class="small">+ ${r.extras.map((x) => esc(x.name)).join(", ")}</p>` : ""}${r.note ? `<p class="small muted pre">${esc(r.note)}</p>` : ""}
+    ${r.rating ? `<p class="small" style="color:${r.rating <= 3 ? "var(--danger)" : "var(--accent)"}">${starsTxt(r.rating)}${r.rating_comment ? ` <span style="color:var(--text)">«${esc(r.rating_comment)}»</span>` : ""}</p>` : ""}
     <button class="btn sm danger" data-x="${r.id}">Отменить</button></div>`).join("") || `<p class="muted">Броней нет</p>`;
+  const exForm = (x) => sheet(`<h2>${x ? "Изменить" : "Новое"} доп. оборудование</h2>
+    <label>Название</label><input id="n" value="${esc(x ? x.name : "")}" placeholder="Камера для записи">
+    <label>Описание</label><input id="d" value="${esc(x ? x.description || "" : "")}" placeholder="2 камеры + свет">
+    <label>Цена, ₸</label><input id="p" type="number" value="${x ? x.price : 5000}">
+    <label>Как считать</label><select id="t"><option value="per_rental">За аренду</option><option value="per_hour">За час</option></select>
+    <label class="check"><input type="checkbox" id="a" ${!x || x.active ? "checked" : ""}> Показывать арендаторам</label>
+    <button class="btn primary" id="go">Сохранить</button>`, (el) => {
+    if (x) q(el, "#t").value = x.price_type;
+    q(el, "#go").onclick = async () => { await run(() => api("rental_extra_upsert", { id: x && x.id, name: val(el, "#n"), description: val(el, "#d"), price: val(el, "#p"), price_type: val(el, "#t"), active: q(el, "#a").checked }), "Сохранено"); closeSheet(); renderAdmin(); };
+  });
+  q(box, "#exAdd").onclick = () => exForm(null);
+  box.querySelectorAll("[data-exe]").forEach((b) => b.onclick = () => exForm(extras.find((x) => x.id === b.dataset.exe)));
   box.querySelectorAll("[data-x]").forEach((b) => {
     const r = list.find((x) => x.id === b.dataset.x);
     b.onclick = () => cancelSheet({

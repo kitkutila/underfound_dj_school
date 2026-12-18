@@ -5,6 +5,7 @@ import {
 } from "./core.ts";
 import { handleBot } from "./bot.ts";
 import { handleCron } from "./cron.ts";
+import { finActions, payrollFor } from "./fin.ts";
 
 type U = { id: string; tg_id: number; roles: string[]; first_name: string | null; last_name: string | null; username: string | null; offer_version: number | null; phone: string | null };
 type Ctx = { user: U; s: Record<string, any>; p: Record<string, any> };
@@ -112,7 +113,7 @@ async function refundForPayment(paymentId: string | null, kind: string, refId: s
   }).select("*").single();
   if (sum > 0) {
     await notifyUser(pay.user_id, `↩️ Отмена ${KIND_RU[kind] ?? "покупки"}${reason ? `: ${esc(reason)}` : ""}.\nОформляем возврат ${sum.toLocaleString("ru-RU")} ₸ — сообщим, когда отправим.`);
-    await notifyStaff(`↩️ Нужен возврат ${sum.toLocaleString("ru-RU")} ₸ (${KIND_RU[kind] ?? "покупка"}). Вкладка «Возвраты».`);
+    await notifyStaff(`↩️ Нужен возврат ${sum.toLocaleString("ru-RU")} ₸ (${KIND_RU[kind] ?? "покупка"}). Панель → «Отказы и возвраты».`);
   }
   return r;
 }
@@ -442,7 +443,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     return data;
   },
   async products_list() {
-    const { data } = await db.from("products").select("*").eq("active", true).order("category").order("sort");
+    const { data } = await db.from("products").select("*").eq("active", true).or("stock.is.null,stock.gt.0").order("category").order("sort");
     return data;
   },
   async product_buy({ user, p }) {
@@ -559,8 +560,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     }
     // индив: отмена по шкале штрафов, возврат за вычетом штрафа
     const byStaff = isStaff(user) && (p.staff === true || l.student_id !== user.id);
-    let reason = byStaff ? "Отменено администратором" : "Отменено резидентом";
+    let reason = byStaff ? (p.reason || "Отменено администратором") : "Отменено резидентом";
     let refundAmount: number | null = null; let q: any = null;
+    if (byStaff && p.refund_amount !== undefined && p.refund_amount !== "") refundAmount = Number(p.refund_amount);
     if (!byStaff) {
       if (l.status === "hold") fail("Сначала оплатите перенос или дождитесь снятия брони");
       q = await cancelQuote(s, "lesson", l);
@@ -571,6 +573,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const pay = q?.pay ?? await indivPayment(l.id);
     const refund = pay ? await refundForPayment(pay.id, "weekend_lesson", l.id, refundAmount, reason, user.id) : null;
     await notifyUser(l.teacher_id, `❌ Индив ${fmtDateTime(l.starts_at)} отменён (${esc(uname(user))}).`);
+    if (byStaff && l.student_id !== user.id && !(refund && refund.status === "pending")) await notifyUser(l.student_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён: ${esc(reason)}.`);
     if (!byStaff) await notifyStaff(`❌ Индив отменён резидентом: ${esc(uname(user))}\n${fmtDateTime(l.starts_at)}${q && q.pct ? `\nШтраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸` : ""}`);
     return { ok: true, refund, penalty: q?.penalty ?? 0, pct: q?.pct ?? 0 };
   },
@@ -644,7 +647,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const now = new Date(); const l = local(now);
     const monthStart = localToUtc(l.date.slice(0, 8) + "01", 0);
     const { count } = await db.from("lessons").select("id", { count: "exact", head: true }).eq("teacher_id", user.id).in("status", ["done", "no_show"]).gte("starts_at", monthStart.toISOString());
-    return { teacher: t, lessons, availability: avail, month_lessons: count ?? 0, month_payout: (count ?? 0) * (t?.rate_per_lesson ?? 0) };
+    const s = await getSettings();
+    const pr = await payrollFor(s, l.date.slice(0, 8) + "01", l.date, user.id);
+    return { teacher: t, lessons, availability: avail, month_lessons: count ?? 0, month_payout: pr.total, pay_pct: t?.pay_pct ?? 0 };
   },
   async lesson_mark({ user, p }) {
     const { data: l } = await db.from("lessons").select("*").eq("id", p.lesson_id).maybeSingle();
@@ -693,7 +698,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data: r } = await db.from("equipment_requests").insert({ author_id: user.id, setup_id: p.setup_id || rental?.setup_id || null, type: p.type || (rental ? "broken" : "other"), text: text || "Фото без описания", rental_id: rental?.id ?? null }).select("*").single();
     if (p.photo) { const path = `equipment/${r.id}.${extOf(p.mime)}`; await uploadFile(path, p.photo, p.mime); await db.from("equipment_requests").update({ photo_path: path }).eq("id", r.id); }
     const t = { broken: "Сломалось", buy: "Нужно купить", repair: "Нужен ремонт", other: "Другое" }[p.type as string] ?? (rental ? "Проблема" : "Запрос");
-    await notifyStaff(`🎛 Оборудование: <b>${t}</b>\n${esc(text || "Фото без описания")}${p.photo ? "\n📷 Фото приложено — вкладка «Оборудование»" : ""}\nОт: ${esc(uname(user))}${rental ? `\nАренда: ${fmtDateTime(rental.starts_at)}${rental.setup ? " · " + esc(rental.setup.name) : ""}` : ""}`);
+    await notifyStaff(`🎛 Оборудование: <b>${t}</b>\n${esc(text || "Фото без описания")}${p.photo ? "\n📷 Фото приложено — Панель → Склад" : ""}\nОт: ${esc(uname(user))}${rental ? `\nАренда: ${fmtDateTime(rental.starts_at)}${rental.setup ? " · " + esc(rental.setup.name) : ""}` : ""}`);
     return r;
   },
   async handover_create({ user, p }) {
@@ -714,32 +719,6 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
 
   // ===== Администратор =====
-  async admin_dashboard({ user }) {
-    need(user, "admin", "owner");
-    const c = async (t: string, f: (q: any) => any) => (await f(db.from(t).select("id", { count: "exact", head: true }))).count ?? 0;
-    const today = local(new Date()).date;
-    const { data: todayLessons } = await db.from("lessons").select("id,starts_at,status, student:users!lessons_student_id_fkey(first_name,last_name,username), teacher:teachers(display_name), setup:setups(name)")
-      .gte("starts_at", localToUtc(today, 0).toISOString()).lt("starts_at", localToUtc(addDays(today, 1), 0).toISOString()).in("status", ACTIVE_LESSON).order("starts_at");
-    const { data: todayRentals } = await db.from("rentals").select("id,starts_at,ends_at,status, setup:setups(name), renter:users!rentals_renter_id_fkey(first_name,last_name,username)")
-      .gte("starts_at", localToUtc(today, 0).toISOString()).lt("starts_at", localToUtc(addDays(today, 1), 0).toISOString()).in("status", ["hold", "pending", "confirmed"]).order("starts_at");
-    const { data: withReq } = await db.from("rentals").select("requests").in("status", ["hold", "pending", "confirmed"]).gte("ends_at", new Date().toISOString());
-    const rentalRequests = (withReq ?? []).reduce((n: number, r: any) => n + (Array.isArray(r.requests) ? r.requests.filter((x: any) => x.status === "pending").length : 0), 0);
-    return {
-      rental_requests: rentalRequests,
-      new_leads: await c("leads", (q) => q.eq("status", "new")),
-      pending_payments: await c("payments", (q) => q.eq("status", "pending")),
-      open_equipment: await c("equipment_requests", (q) => q.neq("status", "done")),
-      refunds: await c("refunds", (q) => q.in("status", ["pending", "sent"])),
-      issues: await c("handovers", (q) => q.eq("has_issue", true).gte("created_at", new Date(Date.now() - 7 * 86400_000).toISOString())),
-      today_lessons: todayLessons, today_rentals: todayRentals,
-    };
-  },
-  async leads_list({ user, p }) {
-    need(user, "admin", "owner");
-    let q = db.from("leads").select("*, user:users(id,first_name,last_name,username,phone,roles)").order("created_at", { ascending: false }).limit(200);
-    if (p.status) q = q.eq("status", p.status);
-    const { data } = await q; return data;
-  },
   async lead_update({ user, p }) {
     need(user, "admin", "owner");
     const patch: Record<string, unknown> = {};
@@ -757,7 +736,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     need(user, "owner");
     const roles: string[] = (p.roles ?? []).filter((r: string) => ["student", "teacher", "admin", "owner"].includes(r));
     if (p.user_id === user.id && !roles.includes("owner")) fail("Нельзя снять с себя роль фаундера");
+    const { data: before } = await db.from("users").select("roles").eq("id", p.user_id).maybeSingle();
     await db.from("users").update({ roles }).eq("id", p.user_id);
+    if (roles.includes("admin") && !(before?.roles ?? []).includes("admin")) await notifyUser(p.user_id, "🛠 Вас добавили администратором UNDERFOUND. Откройте приложение и выберите роль «Администратор».");
     if (roles.includes("teacher")) await makeTeacher(p.user_id);
     return { ok: true };
   },
@@ -800,7 +781,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     need(user, "admin", "owner");
     const patch: Record<string, unknown> = { user_id: p.user_id };
     for (const k of ["display_name", "bio", "style", "mix_links", "active"]) if (p[k] !== undefined) patch[k] = p[k] === "" ? null : p[k];
-    if (p.rate_per_lesson !== undefined) { if (!has(user, "owner")) fail("Ставку меняет владелец", 403); patch.rate_per_lesson = Number(p.rate_per_lesson); }
+    if (p.pay_pct !== undefined) {
+      if (!has(user, "owner")) fail("Процент меняет фаундер", 403);
+      const pct = Number(p.pay_pct); if (!(pct >= 0 && pct <= 100)) fail("Процент — от 0 до 100");
+      patch.pay_pct = Math.round(pct);
+    }
     await db.from("teachers").upsert(patch); return { ok: true };
   },
   async setups_list({ user }) {
@@ -882,10 +867,10 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const busy = await busyIn(localToUtc(p.date, 0).toISOString(), localToUtc(addDays(p.date, 1), 0).toISOString());
     if (!lessonFree(s, busy, t.user_id, t.setup_id, st, undefined, lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: en.toISOString() }))) fail("Слот занят");
     const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: en.toISOString(), xfer_max, xfer_pct, xfer_days }).select("*").single();
-    const amount = Number(p.amount || price(s, "weekend_lesson"));
-    const pay = await createPayment(p.student_id, "weekend_lesson", amount, l.id);
+    const amount = p.amount != null && p.amount !== "" ? Math.max(0, Number(p.amount)) : price(s, "weekend_lesson");
+    const pay = amount > 0 ? await createPayment(p.student_id, "weekend_lesson", amount, l.id) : null;
     const terms = xfer_max > 0 ? `\nПеренос: до ${xfer_max} раз, штраф ${xfer_pct}%, новая дата — не позже чем через ${xfer_days} дн.` : "\nПеренос не предусмотрен.";
-    await notifyUser(p.student_id, `🎧 Урок ${fmtDateTime(st)} с ${esc(t.display_name)}. К оплате: ${amount.toLocaleString("ru-RU")} ₸${terms}`);
+    await notifyUser(p.student_id, `🎧 Урок ${fmtDateTime(st)} с ${esc(t.display_name)}.${amount > 0 ? ` К оплате: ${amount.toLocaleString("ru-RU")} ₸` : ""}${terms}`);
     return { lesson: l, payment: pay };
   },
   async subscription_cancel({ user, p }) {
@@ -930,17 +915,6 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await notifyStaff(`✅ ${esc(uname(user))} подтвердил получение возврата ${r.amount.toLocaleString("ru-RU")} ₸.`);
     return { ok: true };
   },
-  async students_list({ user }) {
-    need(user, "admin", "owner");
-    const { data } = await db.from("subscriptions").select("*, student:users!subscriptions_student_id_fkey(id,first_name,last_name,username,phone), teacher:teachers(display_name), payment:payments!subscriptions_payment_id_fkey(status,amount)")
-      .in("status", ["pending_payment", "active"]).order("created_at", { ascending: false });
-    const ids = (data ?? []).map((x: any) => x.id);
-    const { data: ls } = ids.length ? await db.from("lessons").select("subscription_id,status").in("subscription_id", ids) : { data: [] };
-    return (data ?? []).map((x: any) => {
-      const mine = (ls ?? []).filter((l: any) => l.subscription_id === x.id);
-      return { ...x, used: mine.filter((l: any) => ["done", "no_show", "burned"].includes(l.status)).length, left: mine.filter((l: any) => ["scheduled", "hold"].includes(l.status)).length };
-    });
-  },
   async schedule_range({ user, p }) {
     need(user, "admin", "owner", "teacher");
     const from = localToUtc(p.from, 0).toISOString(), to = localToUtc(addDays(p.to, 1), 0).toISOString();
@@ -956,7 +930,13 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     need(user, "admin", "owner");
     let q = db.from("payments").select("*, user:users!payments_user_id_fkey(first_name,last_name,username,phone)").order("created_at", { ascending: false }).limit(100);
     if (p.status) q = q.eq("status", p.status);
-    const { data } = await q; return data;
+    if (Array.isArray(p.statuses) && p.statuses.length) q = q.in("status", p.statuses);
+    if (p.purpose) q = q.eq("purpose", p.purpose);
+    const { data } = await q;
+    if (p.purpose !== "product") return data;
+    const ids = (data ?? []).map((x: any) => x.ref_id).filter(Boolean);
+    const { data: prs } = ids.length ? await db.from("products").select("id,title,category").in("id", ids) : { data: [] };
+    return (data ?? []).map((x: any) => ({ ...x, product: (prs ?? []).find((y: any) => y.id === x.ref_id) ?? null }));
   },
   async payment_receipt_url({ user, p }) {
     need(user, "admin", "owner");
@@ -986,7 +966,8 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       const { data: r } = await db.from("rentals").update({ status: "confirmed", hold_expires_at: null }).eq("id", pay.ref_id).select("*").single();
       msg += ` Бронь студии ${fmtDateTime(r.starts_at)} подтверждена.`;
     } else if (pay.purpose === "product") {
-      const { data: pr } = await db.from("products").select("title").eq("id", pay.ref_id).maybeSingle();
+      const { data: pr } = await db.from("products").select("title,price,stock").eq("id", pay.ref_id).maybeSingle();
+      if (pr && pr.stock != null) await db.from("products").update({ stock: Math.max(0, pr.stock - Math.max(1, Math.round(pay.amount / Math.max(1, pr.price)))) }).eq("id", pay.ref_id);
       msg += ` Заказ «${esc(pr?.title ?? "товар")}» подтверждён — заберите его в студии.`;
     } else if (pay.purpose === "certificate") {
       const code = genCode();
@@ -996,12 +977,6 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     }
     await notifyUser(pay.user_id, msg);
     return { ok: true };
-  },
-  async rentals_list({ user }) {
-    need(user, "admin", "owner");
-    const { data } = await db.from("rentals").select("*, setup:setups(name), renter:users!rentals_renter_id_fkey(first_name,last_name,username,phone), payment:payments!rentals_payment_id_fkey(status)")
-      .gte("starts_at", new Date(Date.now() - 14 * 86400_000).toISOString()).in("status", ["hold", "pending", "confirmed"]).order("starts_at").limit(200);
-    return data;
   },
   async equipment_list({ user }) {
     need(user, "admin", "owner", "teacher");
@@ -1051,51 +1026,27 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
 
   // ===== Владелец =====
-  async owner_dashboard({ user, s, p }) {
-    need(user, "owner");
-    const month: string = p.month || local(new Date()).date.slice(0, 7);
-    const [y, m] = month.split("-").map(Number);
-    const first = `${month}-01`; const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
-    const from = localToUtc(first, 0).toISOString(), to = localToUtc(next, 0).toISOString();
-    const { data: pays } = await db.from("payments").select("purpose,amount").eq("status", "approved").gte("reviewed_at", from).lt("reviewed_at", to);
-    const revenue: Record<string, number> = {};
-    for (const x of pays ?? []) revenue[x.purpose] = (revenue[x.purpose] ?? 0) + x.amount;
-    const school = ["trial", "subscription", "transfer_fee", "weekend_lesson", "certificate", "product"].reduce((a, k) => a + (revenue[k] ?? 0), 0);
-    const { data: teachers } = await db.from("teachers").select("user_id,display_name,rate_per_lesson");
-    const { data: ls } = await db.from("lessons").select("teacher_id,setup_id,status").gte("starts_at", from).lt("starts_at", to);
-    const payouts = (teachers ?? []).map((t: any) => {
-      const n = (ls ?? []).filter((l: any) => l.teacher_id === t.user_id && ["done", "no_show"].includes(l.status)).length;
-      return { teacher: t.display_name, lessons: n, rate: t.rate_per_lesson, payout: n * t.rate_per_lesson };
-    });
-    let schoolDays = 0;
-    for (let d = first; d < next; d = addDays(d, 1)) if (s.schedule.school_days.includes(weekdayOf(d))) schoolDays++;
-    const capacity = schoolDays * startHours(s).length;
-    const { data: setups } = await db.from("setups").select("id,name").eq("active", true);
-    const load = (setups ?? []).map((st: any) => {
-      const n = (ls ?? []).filter((l: any) => l.setup_id === st.id && ACTIVE_LESSON.includes(l.status)).length;
-      return { setup: st.name, lessons: n, capacity, pct: capacity ? Math.round(100 * n / capacity) : 0 };
-    });
-    const payoutTotal = payouts.reduce((a: number, x: any) => a + x.payout, 0);
-    const { data: refunds } = await db.from("refunds").select("*, user:users!refunds_user_id_fkey(first_name,last_name,username)").gte("created_at", from).lt("created_at", to).order("created_at", { ascending: false });
-    const { data: sentR } = await db.from("refunds").select("amount").in("status", ["sent", "confirmed"]).gte("sent_at", from).lt("sent_at", to);
-    const refundsTotal = (sentR ?? []).reduce((a: number, x: any) => a + x.amount, 0);
-    const { data: cs } = await db.from("subscriptions").select("id,kind,cancel_reason,cancelled_at, student:users!subscriptions_student_id_fkey(first_name,last_name,username)").eq("status", "cancelled").gte("cancelled_at", from).lt("cancelled_at", to);
-    const { data: cr } = await db.from("rentals").select("id,starts_at,cancel_reason,cancelled_at, renter:users!rentals_renter_id_fkey(first_name,last_name,username)").eq("status", "cancelled").gte("cancelled_at", from).lt("cancelled_at", to);
-    const total = school + (revenue.rental ?? 0);
-    return { month, revenue, school_revenue: school, rental_revenue: revenue.rental ?? 0, total, refunds_total: refundsTotal, net_total: total - refundsTotal, payouts, payout_total: payoutTotal, load,
-      refunds, cancellations: [...(cs ?? []).map((x: any) => ({ kind: x.kind, who: x.student, reason: x.cancel_reason, at: x.cancelled_at })), ...(cr ?? []).map((x: any) => ({ kind: "rental", who: x.renter, reason: x.cancel_reason, at: x.cancelled_at }))] };
-  },
   async settings_get({ user, s }) {
     need(user, "owner", "admin");
-    const { internal: _i, ...rest } = s; return rest;
+    const { internal: _i, finance, ...rest } = s;
+    return has(user, "owner") ? { ...rest, finance } : rest;
   },
   async settings_set({ user, p }) {
     need(user, "owner", "admin");
-    if (!["school", "schedule", "prices", "policy", "payment", "offer", "bootstrap", "team"].includes(p.key)) fail("Нельзя менять этот раздел");
+    if (!["school", "schedule", "prices", "policy", "payment", "offer", "bootstrap", "team", "finance"].includes(p.key)) fail("Нельзя менять этот раздел");
     if (p.key !== "prices" && !has(user, "owner")) fail("Этот раздел меняет только фаундер", 403);
-    await db.from("settings").upsert({ key: p.key, value: p.value }); return { ok: true };
+    let value = p.value;
+    if (p.key === "finance") {
+      const rows = (Array.isArray(value?.rent) ? value.rent : []).map((r: any) => ({ from: Number(r.from), to: Number(r.to), amount: Math.max(0, Math.round(Number(r.amount) || 0)) }));
+      if (rows.some((r: any) => !(r.from >= 1 && r.from <= 12 && r.to >= 1 && r.to <= 12))) fail("Месяцы аренды — от 1 до 12");
+      if (value?.rent_from && !/^\d{4}-\d{2}$/.test(value.rent_from)) fail("Неверный месяц начала аренды");
+      value = { rent: rows, rent_from: value?.rent_from || "0000-00" };
+    }
+    await db.from("settings").upsert({ key: p.key, value }); return { ok: true };
   },
 };
+
+Object.assign(actions, finActions);
 
 async function maybeFinishSub(subId: string) {
   const { data: ls } = await db.from("lessons").select("status").eq("subscription_id", subId);

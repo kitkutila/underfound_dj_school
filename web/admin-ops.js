@@ -1,0 +1,262 @@
+// ================= СКЛАД · КОМАНДА · СЕРТИФИКАТЫ =================
+const isOpen = (k, def = false) => ((S.sub.open ||= {})[k] ?? def);
+function bindOpen(box) {
+  box.querySelectorAll("details[data-k]").forEach((d) => d.addEventListener("toggle", () => { (S.sub.open ||= {})[d.dataset.k] = d.open; }));
+}
+
+// ---------- СКЛАД ----------
+async function aStock(box, sid) {
+  if (sid === "gear") return stockGear(box);
+  return stockProducts(box, sid === "sale" ? "shop" : "merch");
+}
+function setupForm(x) {
+  sheet(`<h2>${x ? "Сетап" : "Новый сетап"}</h2>
+    <label>Название</label><input id="n" value="${esc(x ? x.name : "")}" placeholder="Pioneer CDJ-3000 + DJM-900">
+    <label>Описание</label><input id="d" value="${esc(x ? x.description || "" : "")}">
+    <label class="check"><input type="checkbox" id="a" ${!x || x.active ? "checked" : ""}> Активен</label>
+    <button class="btn primary" id="go">Сохранить</button>`, (el) => {
+    q(el, "#go").onclick = async () => {
+      if (!val(el, "#n")) return toast("Укажите название", true);
+      await run(() => api("setup_upsert", { id: x && x.id, name: val(el, "#n"), description: val(el, "#d"), active: q(el, "#a").checked }), "Сохранено");
+      S.info = await api("info"); closeSheet(); renderAdmin();
+    };
+  });
+}
+function extraForm(x) {
+  sheet(`<h2>${x ? "Изменить" : "Новое"} доп. оборудование</h2>
+    <label>Название</label><input id="n" value="${esc(x ? x.name : "")}" placeholder="Камера для записи">
+    <label>Описание</label><input id="d" value="${esc(x ? x.description || "" : "")}" placeholder="2 камеры + свет">
+    <label>Цена, ₸</label><input id="p" type="number" value="${x ? x.price : 5000}">
+    <label>Как считать</label><select id="t"><option value="per_rental">За аренду</option><option value="per_hour">За час</option></select>
+    <label class="check"><input type="checkbox" id="a" ${!x || x.active ? "checked" : ""}> Показывать арендаторам</label>
+    <button class="btn primary" id="go">Сохранить</button>`, (el) => {
+    if (x) q(el, "#t").value = x.price_type;
+    q(el, "#go").onclick = async () => { await run(() => api("rental_extra_upsert", { id: x && x.id, name: val(el, "#n"), description: val(el, "#d"), price: val(el, "#p"), price_type: val(el, "#t"), active: q(el, "#a").checked }), "Сохранено"); closeSheet(); renderAdmin(); };
+  });
+}
+async function stockGear(box) {
+  const [setups, extras, reqs, hands] = await Promise.all([api("setups_list"), api("rental_extras_admin"), api("equipment_list"), api("handovers_list")]);
+  const T = { broken: "Сломалось", buy: "Купить", repair: "Ремонт", other: "Другое" };
+  const openReq = reqs.filter((r) => r.status !== "done").length, issues = hands.filter((h) => h.has_issue).length;
+  box.innerHTML = `<p class="small muted">Всё, что нужно для уроков и аренды: сетапы, допы для арендаторов, поломки и сдача кабинета.</p>
+    <details class="card" data-k="g-setups" ${isOpen("g-setups", true) ? "open" : ""}><summary>Сетапы (${setups.length})</summary>
+      ${setups.map((s) => `<div class="list-item row between"><span>${esc(s.name)}${s.description ? `<br><span class="small muted">${esc(s.description)}</span>` : ""}${s.active ? "" : ' <span class="chip">скрыт</span>'}</span><button class="btn sm ghost" data-se="${s.id}">Изменить</button></div>`).join("") || `<p class="small muted">Сетапов пока нет.</p>`}
+      <button class="btn sm" id="seAdd" style="margin-top:8px">+ Добавить сетап</button></details>
+    <details class="card" data-k="g-extras" ${isOpen("g-extras") ? "open" : ""}><summary>Доп. оборудование для аренды (${extras.length})</summary>
+      ${extras.map((x) => `<div class="list-item row between"><span>${esc(x.name)} · ${money(x.price)}${x.price_type === "per_hour" ? "/ч" : " за аренду"}${x.active ? "" : ' <span class="chip">скрыто</span>'}</span><button class="btn sm ghost" data-exe="${x.id}">Изменить</button></div>`).join("") || `<p class="small muted">Пока ничего — арендатор этот блок не видит.</p>`}
+      <button class="btn sm" id="exAdd" style="margin-top:8px">+ Добавить</button></details>
+    <details class="card" data-k="g-reqs" ${isOpen("g-reqs", openReq > 0) ? "open" : ""}><summary>Заявки по оборудованию ${bd(openReq, "warn")}</summary>
+      ${reqs.map((r) => `<div class="list-item"><div class="row between"><b>${T[r.type]}${r.setup ? " · " + esc(r.setup.name) : ""}${r.rental_id ? " · во время аренды" : ""}</b>${chip(r.status)}</div>
+        <p class="pre">${esc(r.text)}</p>${r.photo_url ? `<div class="photo-row"><img src="${r.photo_url}" data-open="${r.photo_url}"></div>` : ""}
+        <p class="small muted">${esc(uname(r.author))} · ${fdt(r.created_at)}</p>
+        <select data-es="${r.id}" style="width:auto"><option value="open">Открыт</option><option value="in_progress">В работе</option><option value="done">Готово</option></select></div>`).join("") || `<p class="small muted">Заявок нет.</p>`}
+      <button class="btn sm" id="eqNew" style="margin-top:8px">+ Новая заявка</button></details>
+    <details class="card" data-k="g-hand" ${isOpen("g-hand", issues > 0) ? "open" : ""}><summary>Приёмка и сдача кабинета ${bd(issues, "warn")}</summary>
+      ${hands.slice(0, 40).map((h) => `<div class="list-item"><div class="row between"><b>${h.kind === "checkin" ? "Приёмка" : "Сдача"} · ${esc(uname(h.user))}</b>${h.has_issue ? `<span class="chip bad">замечание</span>` : `<span class="chip ok">ок</span>`}</div>
+        <p class="small muted">${fdt(h.created_at)}</p>${h.note ? `<p class="pre">${esc(h.note)}</p>` : ""}
+        ${Object.entries(h.checklist || {}).filter(([, v]) => !v).map(([k]) => `<p class="small" style="color:var(--danger)">✗ ${esc(k)}</p>`).join("")}
+        <div class="photo-row">${(h.photo_urls || []).filter(Boolean).map((u) => `<img src="${u}" data-open="${u}">`).join("")}</div></div>`).join("") || `<p class="small muted">Пока нет.</p>`}</details>`;
+  bindOpen(box);
+  box.querySelectorAll("[data-se]").forEach((b) => b.onclick = () => setupForm(setups.find((s) => s.id === b.dataset.se)));
+  q(box, "#seAdd").onclick = () => setupForm(null);
+  q(box, "#exAdd").onclick = () => extraForm(null);
+  box.querySelectorAll("[data-exe]").forEach((b) => b.onclick = () => extraForm(extras.find((x) => x.id === b.dataset.exe)));
+  q(box, "#eqNew").onclick = equipmentSheet;
+  box.querySelectorAll("[data-es]").forEach((s) => { s.value = reqs.find((r) => r.id === s.dataset.es).status; s.onchange = async () => { await run(() => api("equipment_update", { id: s.dataset.es, status: s.value }), "Обновлено"); api("admin_counts").then((c) => { S.counts = c; drawAdminSegs(); }); }; });
+}
+function productForm(x, category) {
+  sheet(`<h2>${x ? "Изменить товар" : category === "merch" ? "Новый мерч" : "Новый товар"}</h2>
+    <label>Название</label><input id="n" value="${esc(x ? x.title : "")}">
+    <label>Описание</label><textarea id="d">${esc(x ? x.description || "" : "")}</textarea>
+    <label>Цена, ₸</label><input id="p" type="number" value="${x ? x.price : ""}">
+    <label>Ссылка на фото (необязательно)</label><input id="i" value="${esc(x ? x.image_url || "" : "")}" placeholder="https://…">
+    <label>Остаток, шт. (пусто — не учитывать)</label><input id="s" type="number" min="0" value="${x && x.stock != null ? x.stock : ""}">
+    <p class="small muted">Остаток уменьшается сам, когда вы подтверждаете оплату. При нуле товар скрывается из витрины.</p>
+    <label class="check"><input type="checkbox" id="a" ${!x || x.active ? "checked" : ""}> Показывать на витрине</label>
+    <button class="btn primary" id="go">Сохранить</button>`, (el) => {
+    q(el, "#go").onclick = async () => {
+      await run(() => api("product_upsert", { id: x && x.id, category, title: val(el, "#n"), description: val(el, "#d"), price: val(el, "#p"), image_url: val(el, "#i"), stock: val(el, "#s"), active: q(el, "#a").checked }), "Сохранено");
+      closeSheet(); renderAdmin();
+    };
+  });
+}
+async function stockProducts(box, category) {
+  const [items, pays] = await Promise.all([api("products_admin", { category }), api("payments_list", { purpose: "product", statuses: ["pending", "awaiting_receipt"] })]);
+  const orders = pays.filter((p) => p.product && p.product.category === category);
+  box.innerHTML = `<button class="btn primary" id="add">+ ${category === "merch" ? "Добавить мерч" : "Добавить товар"}</button>
+    ${section("Заказы: проверить оплату", orders.map((p) => `<div class="card"><div class="row between"><b>${esc(p.product.title)}</b><span>${money(p.amount)}</span></div>
+      <p>${esc(uname(p.user))}${ulink(p.user)}${p.user && p.user.phone ? " · " + esc(p.user.phone) : ""}</p><p class="small muted">${fdt(p.created_at)}</p>${payActions(p)}</div>`).join(""), orders.length)}
+    <h3 style="margin-top:16px">${category === "merch" ? "Мерч" : "Оборудование на продажу"} <span class="muted">${items.length}</span></h3>
+    ${items.map((x) => `<div class="card"><div class="row between"><b>${esc(x.title)}</b><span>${money(x.price)}</span></div>
+      ${x.description ? `<p class="small muted">${esc(x.description)}</p>` : ""}
+      <p class="small">${x.stock == null ? "Остаток не учитывается" : x.stock > 0 ? `В наличии: <b>${x.stock}</b> шт.` : `<span style="color:var(--danger)">Закончился — скрыт с витрины</span>`}${x.active ? "" : ' · <span class="chip">скрыт</span>'}</p>
+      <button class="btn sm ghost" data-pe="${x.id}">Изменить</button></div>`).join("") || empty("Пока ничего нет. Добавьте первую позицию — она появится у резидентов на витрине.")}`;
+  q(box, "#add").onclick = () => productForm(null, category);
+  box.querySelectorAll("[data-pe]").forEach((b) => b.onclick = () => productForm(items.find((x) => x.id === b.dataset.pe), category));
+  bindPayActions(box);
+}
+
+// ---------- КОМАНДА ----------
+async function aTeam(box, sid) {
+  if (sid === "teachers") return teamTeachers(box);
+  if (sid === "admins") return teamAdmins(box);
+  if (sid === "residents") return teamResidents(box);
+  return teamAccess(box);
+}
+const rolesChips = (u) => (u.roles || []).map((r) => `<span class="chip ${r === "owner" ? "acc" : ""}">${ROLE_NAME[r] || r}</span>`).join(" ");
+async function teamTeachers(box) {
+  const [list, setups, reqs] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list")]);
+  const isF = isOwner(), approval = S.settings.team && S.settings.team.teacher_approval;
+  box.innerHTML = `<button class="btn primary" id="addT">+ Добавить преподавателя</button>
+    ${!isF && approval ? `<p class="small muted">Новых преподавателей согласует фаундер.</p>` : ""}
+    ${reqs.length ? `<h3>На согласовании</h3>` + reqs.map((r) => `<div class="card"><b>${esc(uname(r.user))}</b>${ulink(r.user)}<p class="small muted">Предложил: ${esc(uname(r.by))}${r.note ? " · " + esc(r.note) : ""}</p>
+      ${isF ? `<div class="row"><button class="btn sm primary" data-ap="${r.id}">Одобрить</button><button class="btn sm danger" data-rj="${r.id}">Отклонить</button></div>` : `<span class="chip warn">ждёт фаундера</span>`}</div>`).join("") : ""}
+    <h3 style="margin-top:16px">Анкеты преподавателей <span class="muted">${list.length}</span></h3>
+    ${list.map((t) => `<details class="card" data-k="t-${t.user_id}" ${isOpen("t-" + t.user_id) ? "open" : ""}><summary>${esc(t.display_name || uname(t.user))}${isF ? ` <span class="chip ${t.pay_pct ? "ok" : "warn"}">${t.pay_pct ? t.pay_pct + "%" : "% не задан"}</span>` : ""}${t.active ? "" : ' <span class="chip">скрыт</span>'}</summary>
+      <div data-t="${t.user_id}">
+      <label>Имя на сайте</label><input data-f="display_name" value="${esc(t.display_name || "")}">
+      <label>Стиль</label><input data-f="style" value="${esc(t.style || "")}" placeholder="House, Techno…">
+      <label>О себе</label><textarea data-f="bio">${esc(t.bio || "")}</textarea>
+      <label>Ссылки на миксы (через пробел)</label><input data-f="mix_links" value="${esc(t.mix_links || "")}">
+      ${isF ? `<label>Процент преподавателя от оплаты ученика, %</label><input data-f="pay_pct" type="number" min="0" max="100" value="${t.pay_pct || 0}">
+        <p class="small muted">Зарплата начисляется автоматически: этот процент от оплаты ученика за каждый проведённый урок. Для абонемента — оплата ÷ число уроков.</p>`
+        : ""}
+      <p class="small muted" style="margin-top:10px">Сетап: <b>${esc((setups.find((s) => s.id === t.setup_id) || {}).name || "не выбран")}</b> — выбирает преподаватель в своём кабинете.</p>
+      <label class="check"><input type="checkbox" data-f="active" ${t.active ? "checked" : ""}> Показывать и записывать</label>
+      <button class="btn sm primary" data-save>Сохранить</button></div></details>`).join("") || empty("Преподавателей пока нет.")}`;
+  bindOpen(box);
+  q(box, "#addT").onclick = addTeacherSheet;
+  box.querySelectorAll("[data-ap]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_request_decide", { id: b.dataset.ap, approve: true }), "Преподаватель добавлен"); renderAdmin(); });
+  box.querySelectorAll("[data-rj]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_request_decide", { id: b.dataset.rj, approve: false }), "Отклонено"); renderAdmin(); });
+  box.querySelectorAll("[data-t]").forEach((c) => q(c, "[data-save]").onclick = async () => {
+    const p = { user_id: c.dataset.t };
+    c.querySelectorAll("[data-f]").forEach((i) => p[i.dataset.f] = i.type === "checkbox" ? i.checked : i.value);
+    await run(() => api("teacher_upsert", p), "Сохранено");
+    renderAdmin();
+  });
+}
+function addTeacherSheet() {
+  let picked = null;
+  sheet(`<h2>Добавить преподавателя</h2><p class="small muted">Человек должен хотя бы раз открыть бота @${esc(S.settings.bot || "")}.</p>
+    <label>Поиск</label><input id="sq" placeholder="Имя, @username или телефон"><div id="sr"></div>
+    <label>Комментарий для фаундера (необязательно)</label><input id="nt" placeholder="Стиль, опыт, на каком сетапе">
+    <button class="btn primary" id="go" disabled>Добавить</button>`, (el) => {
+    let t; q(el, "#sq").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
+      const r = await api("users_list", { q: val(el, "#sq") });
+      q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}${u.roles.includes("teacher") ? ' <span class="chip">уже препод</span>' : ""}</div>`).join("") || `<p class="small muted">Не найдено</p>`;
+      q(el, "#sr").querySelectorAll("[data-u]").forEach((d) => d.onclick = () => { picked = r.find((u) => u.id === d.dataset.u); q(el, "#sr").innerHTML = `<div class="card">${esc(uname(picked))}</div>`; q(el, "#go").disabled = false; });
+    }, 300); };
+    q(el, "#go").onclick = async () => {
+      const r = await run(() => api("teacher_add", { user_id: picked.id, note: val(el, "#nt") }));
+      toast(r.status === "added" ? "Преподаватель добавлен" : "Отправлено фаундеру на согласование");
+      closeSheet(); renderAdmin();
+    };
+  });
+}
+async function teamAdmins(box) {
+  const list = await api("users_list", { role: "admin" });
+  box.innerHTML = `${isOwner() ? `<button class="btn primary" id="addA">+ Добавить администратора</button>` : `<p class="small muted">Назначает и снимает администраторов только фаундер.</p>`}
+    ${list.map((u) => `<div class="card"><div class="row between"><b>${esc(uname(u))}</b>${isOwner() && !u.roles.includes("owner") ? `<button class="btn sm danger" data-rm="${u.id}">Снять роль</button>` : ""}</div>
+      <p class="small muted">${ulink(u)}${u.phone ? " · " + esc(u.phone) : ""}</p><p>${rolesChips(u)}</p></div>`).join("") || empty("Администраторов нет.")}`;
+  if (isOwner()) {
+    q(box, "#addA").onclick = () => {
+      let picked = null;
+      sheet(`<h2>Добавить администратора</h2><p class="small muted">Человек должен хотя бы раз открыть бота @${esc(S.settings.bot || "")}. Он получит уведомление.</p>
+        <label>Поиск</label><input id="sq" placeholder="Имя, @username или телефон"><div id="sr"></div><button class="btn primary" id="go" disabled>Сделать администратором</button>`, (el) => {
+        let t; q(el, "#sq").oninput = () => { clearTimeout(t); t = setTimeout(async () => {
+          const r = await api("users_list", { q: val(el, "#sq") });
+          q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}${u.roles.includes("admin") ? ' <span class="chip">уже админ</span>' : ""}</div>`).join("") || `<p class="small muted">Не найдено</p>`;
+          q(el, "#sr").querySelectorAll("[data-u]").forEach((d) => d.onclick = () => { picked = r.find((u) => u.id === d.dataset.u); q(el, "#sr").innerHTML = `<div class="card">${esc(uname(picked))}</div>`; q(el, "#go").disabled = false; });
+        }, 300); };
+        q(el, "#go").onclick = async () => { await run(() => api("user_roles_set", { user_id: picked.id, roles: [...new Set([...(picked.roles || []), "admin"])] }), "Администратор добавлен"); closeSheet(); renderAdmin(); };
+      });
+    };
+    box.querySelectorAll("[data-rm]").forEach((b) => b.onclick = async () => {
+      const u = list.find((x) => x.id === b.dataset.rm);
+      await run(() => api("user_roles_set", { user_id: u.id, roles: u.roles.filter((r) => r !== "admin") }), "Роль снята"); renderAdmin();
+    });
+  }
+}
+async function teamResidents(box) {
+  box.innerHTML = `<input id="sq" placeholder="Поиск: имя, @username, телефон" value="${esc(S.sub.rq || "")}"><p class="small muted" id="cnt"></p><div id="ul"></div>`;
+  const draw = async () => {
+    const list = await api("users_list", { role: "student", q: val(box, "#sq") });
+    q(box, "#cnt").textContent = list.length >= 100 ? "Показаны последние 100 — уточните поиск." : `Резидентов: ${list.length}`;
+    q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b><p class="small muted">${ulink(u)}${u.phone ? " · " + esc(u.phone) : ""}</p>${(u.roles || []).length > 1 ? `<p>${rolesChips(u)}</p>` : ""}</div>`).join("") || empty("Пока никого. Резидентом человек становится после первой подтверждённой покупки.");
+    bindLinks(box);
+  };
+  let t; q(box, "#sq").oninput = () => { S.sub.rq = val(box, "#sq"); clearTimeout(t); t = setTimeout(draw, 300); };
+  await draw();
+}
+async function teamAccess(box) {
+  box.innerHTML = `<p class="small muted">Все, кто хотя бы раз открыл бота. Роли «Резидент» и «Гость» выдаются сами, здесь — ручное управление доступами.</p><input id="sq" placeholder="Поиск: имя, @username, телефон" value="${esc(S.sub.pq || "")}"><div id="ul"></div>`;
+  const draw = async () => {
+    const list = await api("users_list", { q: val(box, "#sq") });
+    const R = [["owner", "фаундер"], ["admin", "администратор"], ["teacher", "преподаватель"], ["student", "резидент"]];
+    q(box, "#ul").innerHTML = list.map((u) => `<div class="card"><b>${esc(uname(u))}</b>${ulink(u)}<p class="small muted">${esc(u.phone || "")}</p>
+      <div class="row wrap">${R.map(([r, l]) => `<label class="check" style="margin:0"><input type="checkbox" data-u="${u.id}" data-r="${r}" ${u.roles.includes(r) ? "checked" : ""}> ${l}</label>`).join("")}</div>
+      <button class="btn sm" data-sv="${u.id}">Сохранить роли</button></div>`).join("") || empty("Никого");
+    bindLinks(box);
+    q(box, "#ul").querySelectorAll("[data-sv]").forEach((b) => b.onclick = async () => {
+      const roles = [...box.querySelectorAll(`[data-u="${b.dataset.sv}"]`)].filter((c) => c.checked).map((c) => c.dataset.r);
+      await run(() => api("user_roles_set", { user_id: b.dataset.sv, roles }), "Роли сохранены");
+    });
+  };
+  let t; q(box, "#sq").oninput = () => { S.sub.pq = val(box, "#sq"); clearTimeout(t); t = setTimeout(draw, 300); };
+  await draw();
+}
+
+// ---------- СЕРТИФИКАТЫ ----------
+const CERT_MP = { cash: "нал", cashless: "безнал", online: "онлайн" };
+const CERT_K = { trial: "Пробный", subscription: "Абонемент", amount: "Сумма" };
+function certAdminCard(c) {
+  return `<div class="card"><div class="row between"><b>${CERT_K[c.kind]} · ${money(c.value)}</b>${chip(c.status)}</div>
+    ${c.code ? `<p><code>${esc(c.code)}</code>${c.expires_on ? ` · до ${fdate(c.expires_on)}` : ""}</p>` : ""}
+    <p class="small muted">${c.recipient_name ? "Кому: " + esc(c.recipient_name) + (c.recipient_username ? " @" + esc(c.recipient_username) : "") + " · " : ""}Оформил: ${esc(uname(c.buyer))}${c.payment_method ? " · " + CERT_MP[c.payment_method] : ""}</p>
+    ${c.redeemer ? `<p class="small">Получатель: ${esc(uname(c.redeemer))}${ulink(c.redeemer)}${c.redeemer.phone ? " · " + esc(c.redeemer.phone) : ""}</p>` : ""}
+    ${c.preferred_at ? `<p>🕒 Выбрано время: <b>${fdt(c.preferred_at)}</b></p>${c.redeem_comment ? `<p class="small muted">${esc(c.redeem_comment)}</p>` : ""}` : ""}
+    ${c.status === "pending" ? payActions(c.payment) : ""}
+    <div class="row wrap">${c.code ? `<button class="btn sm" data-qr="${c.id}">QR и ссылка</button>` : ""}${c.receipt_path && c.status !== "pending" ? `<button class="btn sm ghost" data-rcpt="${c.id}">Чек</button>` : ""}${c.status === "active" && c.preferred_at && c.redeemer ? `<button class="btn sm primary" data-enr="${c.id}">Записать</button>` : ""}</div></div>`;
+}
+function certIssueUI(el, onDone) {
+  let receipt = null, method = null;
+  const p = S.settings.prices;
+  el.innerHTML = `<label>Тип</label><select id="k"><option value="trial">Пробный урок · ${money(p.lesson * p.trial_pct / 100)}</option><option value="subscription">Абонемент · ${money(p.subscription)}</option><option value="amount">На сумму</option></select>
+    <div id="sum" style="display:none"><label>Сумма, ₸</label><input id="v" type="number" value="20000"></div>
+    <label>Кому (имя)</label><input id="r">
+    <label>Telegram получателя (необязательно)</label><input id="u" placeholder="@nickname">
+    <p class="small muted">Если указать @nickname — открыть и использовать сертификат сможет только этот аккаунт.</p>
+    <label>Оплата</label><div class="seg"><button data-m="cash">Наличные</button><button data-m="cashless">Безнал</button></div>
+    <div id="rc" style="display:none"><button class="btn" id="att">Прикрепить чек (фото или PDF)</button><p class="small muted" id="rcn"></p></div>
+    <button class="btn primary" id="go">Выдать</button>`;
+  q(el, "#k").onchange = () => q(el, "#sum").style.display = val(el, "#k") === "amount" ? "" : "none";
+  el.querySelectorAll("[data-m]").forEach((b) => b.onclick = () => { method = b.dataset.m; el.querySelectorAll("[data-m]").forEach((x) => x.classList.toggle("on", x === b)); q(el, "#rc").style.display = method === "cashless" ? "" : "none"; });
+  q(el, "#att").onclick = async () => { receipt = await pickFile(); if (receipt) q(el, "#rcn").textContent = "Чек прикреплён ✓"; };
+  q(el, "#go").onclick = async () => {
+    if (!method) return toast("Отметьте: наличные или безнал", true);
+    if (method === "cashless" && !receipt) return toast("Прикрепите чек", true);
+    const c = await run(() => api("certificate_issue", { kind: val(el, "#k"), value: val(el, "#v"), recipient_name: val(el, "#r"), recipient_username: val(el, "#u"), method, receipt: receipt && receipt.data, mime: receipt && receipt.mime }), "Сертификат выдан");
+    onDone(c);
+  };
+}
+async function aCerts(box, sid) {
+  if (sid === "add") {
+    box.innerHTML = `<h3>Выдать сертификат вручную</h3><div id="frm"></div>`;
+    return certIssueUI(q(box, "#frm"), (c) => { certShareSheet(c); S.sub.gs.certs = "active"; renderAdmin(); });
+  }
+  const [list0, refunds, pays] = await Promise.all([api("certificates_list"), sid === "used" ? api("refunds_list", { all: true }) : [], sid === "active" ? api("payments_list", { purpose: "certificate", statuses: ["pending", "awaiting_receipt", "rejected"] }) : []]);
+  const list = list0.map((c) => c.status === "pending" ? { ...c, payment: pays.find((p) => p.ref_id === c.id) || null } : c);
+  const rows = list.filter((c) => (sid === "active" ? ["pending", "active"] : ["redeemed", "cancelled"]).includes(c.status));
+  box.innerHTML = (sid === "active" ? `<button class="btn" id="goAdd">+ Добавить сертификат</button>` : "")
+    + (rows.map(certAdminCard).join("") || empty(sid === "active" ? "Активных сертификатов нет." : "Использованных пока нет."))
+    + (sid === "used" ? refundsBlock(refunds, REFUND_KINDS.certs) : "");
+  const ga = q(box, "#goAdd"); if (ga) ga.onclick = () => adminGo("certs", "add");
+  bindPayActions(box); bindRefunds(box);
+  box.querySelectorAll("[data-qr]").forEach((b) => b.onclick = () => certShareSheet(list.find((x) => x.id === b.dataset.qr)));
+  box.querySelectorAll("[data-rcpt]").forEach((b) => b.onclick = async () => { const r = await run(() => api("certificate_receipt_url", { id: b.dataset.rcpt })); if (r) openUrl(r.url); });
+  box.querySelectorAll("[data-enr]").forEach((b) => b.onclick = () => {
+    const c = list.find((x) => x.id === b.dataset.enr);
+    const d = new Date(c.preferred_at);
+    enrollSheet({ student: c.redeemer, kind: c.kind === "subscription" ? "subscription" : "trial", date: localDate(d), hour: Number(d.toLocaleString("en-GB", { timeZone: TZ, hour: "2-digit", hour12: false })), amount: 0 });
+  });
+}

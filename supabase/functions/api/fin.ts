@@ -1,0 +1,359 @@
+// UNDERFOUND: панель фаундера — воронки заявок, счётчики, затраты, зарплаты преподавателей, итоги.
+// Самостоятельный модуль: подключается в index.ts (finActions) и даёт payrollFor для кабинета преподавателя.
+import { addDays, db, fail, local, localToUtc, weekdayOf } from "./core.ts";
+
+type U = { id: string; roles: string[] } & Record<string, any>;
+type Ctx = { user: U; s: Record<string, any>; p: Record<string, any> };
+const has = (u: U, ...r: string[]) => r.some((x) => u.roles.includes(x));
+const need = (u: U, ...r: string[]) => { if (!has(u, ...r)) fail("Нет доступа", 403); };
+const ACTIVE_LESSON = ["scheduled", "hold", "done", "no_show"];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const EXP_CATS = ["utilities", "operating", "equipment_rent", "equipment_sale", "merch"];
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+// ---------- Выборки ----------
+/** Постраничная выборка (в Supabase лимит 1000 строк за запрос) */
+async function fetchAll(build: (a: number, b: number) => any): Promise<any[]> {
+  const out: any[] = [];
+  for (let i = 0; i < 30; i++) {
+    const { data, error } = await build(i * 1000, i * 1000 + 999);
+    if (error) throw error;
+    out.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+/** Выборка по списку id пачками (длина адреса ограничена) */
+async function inChunks(table: string, select: string, col: string, ids: string[], extra?: (q: any) => any): Promise<any[]> {
+  const out: any[] = []; const uniq = [...new Set(ids.filter(Boolean))];
+  for (let i = 0; i < uniq.length; i += 80) {
+    let q: any = db.from(table).select(select).in(col, uniq.slice(i, i + 80));
+    if (extra) q = extra(q);
+    const { data, error } = await q; if (error) throw error;
+    out.push(...(data ?? []));
+  }
+  return out;
+}
+const PAY_RANK: Record<string, number> = { pending: 0, awaiting_receipt: 1, rejected: 2, approved: 3, cancelled: 4 };
+/** Главный платёж для каждого объекта: сначала требующий действия, затем самый свежий */
+async function paymentsFor(ids: string[], purposes: string[]) {
+  const pays = await inChunks("payments", "id,ref_id,purpose,amount,status,receipt_path,reject_reason,created_at", "ref_id", ids, (q) => q.in("purpose", purposes));
+  const m = new Map<string, any>();
+  for (const x of pays) {
+    const cur = m.get(x.ref_id);
+    const r = PAY_RANK[x.status] ?? 5, rc = cur ? (PAY_RANK[cur.status] ?? 5) : 99;
+    if (!cur || r < rc || (r === rc && x.created_at > cur.created_at)) m.set(x.ref_id, x);
+  }
+  return m;
+}
+async function withCounts(subs: any[]) {
+  const ls = await inChunks("lessons", "subscription_id,status", "subscription_id", subs.map((x) => x.id));
+  return subs.map((x) => {
+    const mine = ls.filter((l) => l.subscription_id === x.id);
+    return { ...x, used: mine.filter((l) => ["done", "no_show", "burned"].includes(l.status)).length, left: mine.filter((l) => ["scheduled", "hold"].includes(l.status)).length };
+  });
+}
+
+const LESSON_SEL = "*, student:users!lessons_student_id_fkey(id,first_name,last_name,username,phone), teacher:teachers(display_name), setup:setups(name)";
+const SUB_SEL = "*, student:users!subscriptions_student_id_fkey(id,first_name,last_name,username,phone), teacher:teachers(display_name), payment:payments!subscriptions_payment_id_fkey(id,status,amount,receipt_path,reject_reason)";
+const RENT_SEL = "*, setup:setups(name), renter:users!rentals_renter_id_fkey(id,first_name,last_name,username,phone), payment:payments!rentals_payment_id_fkey(id,status,amount,receipt_path,reject_reason)";
+const LEAD_SEL = "*, user:users(id,first_name,last_name,username,phone,roles)";
+
+// ---------- Счётчики для меток в меню ----------
+async function computeCounts() {
+  const nowIso = new Date().toISOString();
+  const cnt = async (t: string, f: (q: any) => any) => (await f(db.from(t).select("id", { count: "exact", head: true }))).count ?? 0;
+  const [cNew, cDisc, iNew, iDisc, subsPend, courseHold, indivHold, rentHold, rentPend, gear, certPend, teacherReq, issues, refs, prodPays, prods, rr] = await Promise.all([
+    cnt("leads", (q) => q.in("type", ["trial", "waitlist"]).eq("status", "new")),
+    cnt("leads", (q) => q.in("type", ["trial", "waitlist"]).eq("status", "contacted")),
+    cnt("leads", (q) => q.eq("type", "weekend_lesson").eq("status", "new")),
+    cnt("leads", (q) => q.eq("type", "weekend_lesson").eq("status", "contacted")),
+    cnt("subscriptions", (q) => q.eq("status", "pending_payment")),
+    cnt("lessons", (q) => q.eq("status", "hold").not("subscription_id", "is", null)),
+    cnt("lessons", (q) => q.eq("status", "hold").is("subscription_id", null)),
+    cnt("rentals", (q) => q.eq("status", "hold").or(`hold_expires_at.is.null,hold_expires_at.gt.${nowIso}`)),
+    cnt("rentals", (q) => q.eq("status", "pending")),
+    cnt("equipment_requests", (q) => q.neq("status", "done")),
+    cnt("certificates", (q) => q.eq("status", "pending")),
+    cnt("teacher_requests", (q) => q.eq("status", "pending")),
+    cnt("handovers", (q) => q.eq("has_issue", true).gte("created_at", new Date(Date.now() - 7 * 86400_000).toISOString())),
+    db.from("refunds").select("kind").in("status", ["pending", "sent"]).limit(500),
+    db.from("payments").select("ref_id").eq("purpose", "product").eq("status", "pending").limit(200),
+    db.from("products").select("id,category").limit(500),
+    db.from("rentals").select("status,requests").eq("status", "confirmed").gte("ends_at", nowIso).limit(500),
+  ]);
+  const rentReq = (rr.data ?? []).filter((r: any) => Array.isArray(r.requests) && r.requests.some((x: any) => x.status === "pending")).length;
+  const rk = (kinds: string[]) => (refs.data ?? []).filter((x: any) => kinds.includes(x.kind)).length;
+  const cat = new Map((prods.data ?? []).map((x: any) => [x.id, x.category]));
+  const prodBy = (c: string) => (prodPays.data ?? []).filter((x: any) => cat.get(x.ref_id) === c).length;
+  const refundsTotal = (refs.data ?? []).length;
+  return {
+    course: { new: cNew, discuss: cDisc + subsPend + courseHold, closed: rk(["subscription", "trial"]) },
+    indiv: { new: iNew, discuss: iDisc + indivHold, closed: rk(["weekend_lesson"]) },
+    rent: { new: rentHold, discuss: rentPend + rentReq, closed: rk(["rental"]) },
+    stock: { gear: gear + issues, sale: prodBy("shop"), merch: prodBy("merch") },
+    team: { teachers: teacherReq },
+    certs: { active: certPend, closed: rk(["certificate"]) },
+    refunds: refundsTotal, open_equipment: gear, issues,
+  };
+}
+
+// ---------- Деньги: аренда помещения, зарплаты ----------
+const monthKey = (date: string) => date.slice(0, 7);
+function monthsBetween(from: string, to: string): string[] {
+  const out: string[] = []; let [y, m] = from.split("-").map(Number); const [ty, tm] = to.split("-").map(Number);
+  while (y < ty || (y === ty && m <= tm)) { out.push(`${y}-${String(m).padStart(2, "0")}`); m++; if (m > 12) { m = 1; y++; } }
+  return out;
+}
+/** Аренда за календарный месяц по графику (месяцы по кругу: 12→3 = дек–март) */
+function rentForMonth(fin: any, monthNum: number): number {
+  for (const r of fin?.rent ?? []) {
+    const f = Number(r.from), t = Number(r.to);
+    if (f <= t ? monthNum >= f && monthNum <= t : monthNum >= f || monthNum <= t) return Number(r.amount) || 0;
+  }
+  return 0;
+}
+/** Аренда помещения за период: по месяцам, неполный месяц — пропорционально дням; до месяца «rent_from» не считаем */
+function rentBetween(fin: any, from: string, to: string): { month: string; amount: number }[] {
+  const out: { month: string; amount: number }[] = [];
+  for (const mk of monthsBetween(monthKey(from), monthKey(to))) {
+    if (mk < (fin?.rent_from || "0000-00")) continue;
+    const [y, m] = mk.split("-").map(Number);
+    const dim = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const first = `${mk}-01`, last = `${mk}-${String(dim).padStart(2, "0")}`;
+    const a = first > from ? first : from, b = last < to ? last : to;
+    const days = Math.round((Date.parse(b) - Date.parse(a)) / 86400_000) + 1;
+    if (days > 0) out.push({ month: mk, amount: Math.round(rentForMonth(fin, m) * days / dim) });
+  }
+  return out;
+}
+/**
+ * Зарплаты преподавателей за период [from; to] (локальные даты, включительно).
+ * За каждый проведённый урок (проведён / не пришёл) преподаватель получает pay_pct % от оплаты ученика за этот урок:
+ * абонемент — оплата ÷ число уроков, пробный и индив — оплата целиком. Если оплаты нет (по сертификату, бесплатно) — берём цену по прайсу.
+ */
+export async function payrollFor(s: any, from: string, to: string, onlyTeacher?: string) {
+  const fromIso = localToUtc(from, 0).toISOString(), toIso = localToUtc(addDays(to, 1), 0).toISOString();
+  const { data: teachers } = await db.from("teachers").select("user_id,display_name,pay_pct,active");
+  const lessons = await fetchAll((a, b) => {
+    let q = db.from("lessons").select("id,teacher_id,subscription_id,starts_at, student:users!lessons_student_id_fkey(first_name,last_name,username)")
+      .in("status", ["done", "no_show"]).gte("starts_at", fromIso).lt("starts_at", toIso).order("starts_at").range(a, b);
+    if (onlyTeacher) q = q.eq("teacher_id", onlyTeacher);
+    return q;
+  });
+  const pr = s.prices ?? {};
+  // абонементы и пробные
+  const subs = await inChunks("subscriptions", "id,kind,lessons_total,payment_id", "id", lessons.map((l) => l.subscription_id));
+  const subPays = await inChunks("payments", "id,amount,status", "id", subs.map((x) => x.payment_id));
+  const payById = new Map(subPays.map((x) => [x.id, x]));
+  const subBase = new Map<string, number>();
+  for (const x of subs) {
+    const total = Math.max(1, Number(x.lessons_total) || 1);
+    const pay = x.payment_id ? payById.get(x.payment_id) : null;
+    if (pay) subBase.set(x.id, ["approved", "pending"].includes(pay.status) ? pay.amount / total : 0);
+    else subBase.set(x.id, x.kind === "trial" ? (pr.lesson ?? 0) * (pr.trial_pct ?? 100) / 100 : (pr.subscription ?? 0) / total);
+  }
+  // индивы: оплата первого урока в цепочке переносов
+  const indiv = lessons.filter((l) => !l.subscription_id);
+  const indivBase = new Map<string, number>();
+  let frontier = indiv.map((l) => ({ id: l.id as string, cur: l.id as string }));
+  for (let hop = 0; hop < 6 && frontier.length; hop++) {
+    const pays = await inChunks("payments", "ref_id,amount,status", "ref_id", frontier.map((f) => f.cur), (q) => q.eq("purpose", "weekend_lesson").in("status", ["approved", "pending"]));
+    const byRef = new Map(pays.map((x) => [x.ref_id, x.amount]));
+    const rest = frontier.filter((f) => { if (byRef.has(f.cur)) { indivBase.set(f.id, byRef.get(f.cur)); return false; } return true; });
+    if (!rest.length) break;
+    const parents = await inChunks("lessons", "id,moved_from", "id", rest.map((f) => f.cur));
+    const pm = new Map(parents.map((x) => [x.id, x.moved_from]));
+    frontier = rest.map((f) => ({ id: f.id, cur: pm.get(f.cur) as string })).filter((f) => f.cur);
+  }
+  const by = new Map<string, any>();
+  for (const t of teachers ?? []) by.set(t.user_id, { user_id: t.user_id, name: t.display_name, pay_pct: t.pay_pct ?? 0, active: t.active, lessons: 0, base: 0, payout: 0, items: [] as any[] });
+  const byMonth: Record<string, number> = {};
+  const nm = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "—");
+  for (const l of lessons) {
+    const t = by.get(l.teacher_id); if (!t) continue;
+    let base = 0, kind = "indiv";
+    if (l.subscription_id) { base = subBase.get(l.subscription_id) ?? 0; kind = subs.find((x) => x.id === l.subscription_id)?.kind === "trial" ? "trial" : "course"; }
+    else base = indivBase.get(l.id) ?? (pr.weekend_lesson ?? 0);
+    const pay = Math.round(base * t.pay_pct / 100);
+    t.lessons++; t.base += Math.round(base); t.payout += pay;
+    t.items.push({ at: l.starts_at, student: nm(l.student), kind, base: Math.round(base), pay });
+    const mk = monthKey(local(new Date(l.starts_at)).date);
+    byMonth[mk] = (byMonth[mk] ?? 0) + pay;
+  }
+  const list = [...by.values()].filter((t) => t.lessons || t.pay_pct || t.active).sort((a, b) => b.payout - a.payout || String(a.name).localeCompare(String(b.name)));
+  return { teachers: list, total: sum(list.map((t) => t.payout)), by_month: byMonth };
+}
+
+const checkRange = (from: unknown, to: unknown) => {
+  if (!DATE_RE.test(String(from)) || !DATE_RE.test(String(to))) fail("Неверный период");
+  if (String(from) > String(to)) fail("Начало периода позже конца");
+  if ((Date.parse(String(to)) - Date.parse(String(from))) / 86400_000 > 800) fail("Период слишком длинный");
+};
+const lastDayOf = (mk: string) => { const [y, m] = mk.split("-").map(Number); return `${mk}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`; };
+
+export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
+  // ===== Сводка и метки =====
+  async admin_counts({ user }) {
+    need(user, "admin", "owner");
+    return await computeCounts();
+  },
+  async admin_dashboard({ user }) {
+    need(user, "admin", "owner");
+    const today = local(new Date()).date;
+    const a = localToUtc(today, 0).toISOString(), b = localToUtc(addDays(today, 1), 0).toISOString();
+    const { data: todayLessons } = await db.from("lessons").select("id,starts_at,status, student:users!lessons_student_id_fkey(first_name,last_name,username), teacher:teachers(display_name), setup:setups(name)")
+      .gte("starts_at", a).lt("starts_at", b).in("status", ACTIVE_LESSON).order("starts_at");
+    const { data: todayRentals } = await db.from("rentals").select("id,starts_at,ends_at,status, setup:setups(name), renter:users!rentals_renter_id_fkey(first_name,last_name,username)")
+      .gte("starts_at", a).lt("starts_at", b).in("status", ["hold", "pending", "confirmed"]).order("starts_at");
+    return { counts: await computeCounts(), today_lessons: todayLessons, today_rentals: todayRentals };
+  },
+
+  // ===== Воронки: Обучение / Индивы / Аренда зала =====
+  async pipeline({ user, p }) {
+    need(user, "admin", "owner");
+    const g = String(p.group), st = String(p.stage);
+    if (!["course", "indiv", "rent"].includes(g) || !["new", "discuss", "enrolled", "closed"].includes(st)) fail("Неверный раздел");
+    const nowIso = new Date().toISOString();
+    const leadTypes = g === "course" ? ["trial", "waitlist"] : ["weekend_lesson"];
+    const leads = async (statuses: string[]) => (await db.from("leads").select(LEAD_SEL).in("type", leadTypes).in("status", statuses).order("created_at", { ascending: false }).limit(150)).data ?? [];
+    const lessonsOf = async (f: (q: any) => any) => {
+      const rows = (await f(db.from("lessons").select(LESSON_SEL))).data ?? [];
+      const pays = await paymentsFor(rows.map((x: any) => x.id), ["weekend_lesson", "transfer_fee"]);
+      return rows.map((x: any) => ({ ...x, payment: pays.get(x.id) ?? null }));
+    };
+    if (g === "course") {
+      if (st === "new") return { leads: await leads(["new"]) };
+      if (st === "discuss") {
+        const subs = await withCounts((await db.from("subscriptions").select(SUB_SEL).eq("status", "pending_payment").order("created_at", { ascending: false }).limit(100)).data ?? []);
+        const lessons = await lessonsOf((q) => q.eq("status", "hold").not("subscription_id", "is", null).order("starts_at").limit(100));
+        return { leads: await leads(["contacted"]), subs, lessons };
+      }
+      if (st === "enrolled") return { subs: await withCounts((await db.from("subscriptions").select(SUB_SEL).eq("status", "active").order("created_at", { ascending: false }).limit(200)).data ?? []) };
+      return { leads: await leads(["lost"]), subs: (await db.from("subscriptions").select(SUB_SEL).eq("status", "cancelled").order("cancelled_at", { ascending: false }).limit(100)).data ?? [] };
+    }
+    if (g === "indiv") {
+      if (st === "new") return { leads: await leads(["new"]) };
+      if (st === "discuss") return { leads: await leads(["contacted"]), lessons: await lessonsOf((q) => q.eq("status", "hold").is("subscription_id", null).order("starts_at").limit(100)) };
+      if (st === "enrolled") {
+        const since = new Date(Date.now() - 14 * 86400_000).toISOString();
+        return { lessons: await lessonsOf((q) => q.is("subscription_id", null).in("status", ["scheduled", "done", "no_show"]).gte("starts_at", since).order("starts_at").limit(300)) };
+      }
+      const since = new Date(Date.now() - 120 * 86400_000).toISOString();
+      return { leads: await leads(["lost"]), lessons: await lessonsOf((q) => q.is("subscription_id", null).in("status", ["cancelled", "burned"]).gte("starts_at", since).order("starts_at", { ascending: false }).limit(150)) };
+    }
+    // аренда зала
+    const rent = async (f: (q: any) => any) => (await f(db.from("rentals").select(RENT_SEL))).data ?? [];
+    if (st === "new") return { rentals: (await rent((q) => q.eq("status", "hold").order("starts_at").limit(100))).filter((r: any) => !r.hold_expires_at || r.hold_expires_at > nowIso) };
+    if (st === "discuss") {
+      const pending = await rent((q) => q.eq("status", "pending").order("starts_at").limit(100));
+      const conf = await rent((q) => q.eq("status", "confirmed").gte("ends_at", nowIso).order("starts_at").limit(200));
+      const withReq = conf.filter((r: any) => Array.isArray(r.requests) && r.requests.some((x: any) => x.status === "pending"));
+      return { rentals: [...pending, ...withReq].sort((a: any, b: any) => a.starts_at.localeCompare(b.starts_at)) };
+    }
+    if (st === "enrolled") return { rentals: await rent((q) => q.eq("status", "confirmed").gte("ends_at", new Date(Date.now() - 14 * 86400_000).toISOString()).order("starts_at").limit(300)) };
+    return { rentals: await rent((q) => q.in("status", ["cancelled", "expired"]).gte("starts_at", new Date(Date.now() - 90 * 86400_000).toISOString()).order("starts_at", { ascending: false }).limit(150)) };
+  },
+
+  // ===== Склад: товары (мерч и оборудование на продажу) =====
+  async products_admin({ user, p }) {
+    need(user, "admin", "owner");
+    let q = db.from("products").select("*").order("sort").order("created_at", { ascending: false });
+    if (p.category) q = q.eq("category", p.category);
+    const { data } = await q; return data;
+  },
+  async product_upsert({ user, p }) {
+    need(user, "admin", "owner");
+    const title = String(p.title ?? "").trim();
+    if (!title) fail("Укажите название");
+    const price = Number(p.price);
+    if (!(price >= 0)) fail("Укажите цену");
+    const patch: Record<string, unknown> = { title: title.slice(0, 120), description: p.description ? String(p.description).slice(0, 1000) : null, price: Math.round(price), image_url: p.image_url ? String(p.image_url).slice(0, 500) : null, active: p.active !== false };
+    patch.stock = p.stock === "" || p.stock == null ? null : Math.max(0, Math.round(Number(p.stock)));
+    if (p.id) { await db.from("products").update(patch).eq("id", p.id); return { ok: true }; }
+    if (!["merch", "shop"].includes(p.category)) fail("Неверная категория");
+    await db.from("products").insert({ ...patch, category: p.category });
+    return { ok: true };
+  },
+
+  // ===== Затраты =====
+  async expenses_list({ user, p }) {
+    need(user, "owner");
+    const cats = (Array.isArray(p.categories) ? p.categories : []).filter((c: string) => EXP_CATS.includes(c));
+    if (!cats.length) fail("Не указана категория");
+    checkRange(p.from, p.to);
+    const { data } = await db.from("expenses").select("*").in("category", cats).gte("spent_on", p.from).lte("spent_on", p.to).order("spent_on", { ascending: false }).order("created_at", { ascending: false }).limit(500);
+    return data;
+  },
+  async expense_upsert({ user, p }) {
+    need(user, "owner");
+    if (!EXP_CATS.includes(p.category)) fail("Неверная категория");
+    const amount = Math.round(Number(p.amount));
+    if (!(amount > 0)) fail("Укажите сумму");
+    if (!DATE_RE.test(String(p.spent_on))) fail("Укажите дату");
+    const row = { category: p.category, amount, spent_on: p.spent_on, title: p.title ? String(p.title).slice(0, 160) : null, note: p.note ? String(p.note).slice(0, 500) : null };
+    if (p.id) await db.from("expenses").update(row).eq("id", p.id);
+    else await db.from("expenses").insert({ ...row, created_by: user.id });
+    return { ok: true };
+  },
+  async expense_delete({ user, p }) {
+    need(user, "owner");
+    await db.from("expenses").delete().eq("id", p.id); return { ok: true };
+  },
+  async payroll_report({ user, s, p }) {
+    need(user, "owner");
+    const mk = String(p.month ?? "");
+    if (!/^\d{4}-\d{2}$/.test(mk)) fail("Неверный месяц");
+    return await payrollFor(s, `${mk}-01`, lastDayOf(mk));
+  },
+
+  // ===== Итоги: доход, расход, прибыль за период =====
+  async finance_report({ user, s, p }) {
+    need(user, "owner");
+    checkRange(p.from, p.to);
+    const from = String(p.from), to = String(p.to);
+    const fromIso = localToUtc(from, 0).toISOString(), toIso = localToUtc(addDays(to, 1), 0).toISOString();
+    const months = monthsBetween(monthKey(from), monthKey(to));
+    const B: Record<string, Record<string, number>> = {};
+    for (const m of months) B[m] = { income: 0, refunds: 0, payroll: 0, rent: 0, utilities: 0, operating: 0, equipment_rent: 0, equipment_sale: 0, merch: 0 };
+    const GROUP: Record<string, string> = { trial: "course", subscription: "course", weekend_lesson: "indiv", transfer_fee: "fees", rental: "rent", certificate: "cert", product: "shop" };
+    const by: Record<string, number> = { course: 0, indiv: 0, fees: 0, rent: 0, cert: 0, shop: 0 };
+    const pays = await fetchAll((a, b) => db.from("payments").select("purpose,amount,reviewed_at").eq("status", "approved").gte("reviewed_at", fromIso).lt("reviewed_at", toIso).range(a, b));
+    for (const x of pays) { by[GROUP[x.purpose] ?? "shop"] += x.amount; const m = monthKey(local(new Date(x.reviewed_at)).date); if (B[m]) B[m].income += x.amount; }
+    const refs = await fetchAll((a, b) => db.from("refunds").select("amount,sent_at").in("status", ["sent", "confirmed"]).gte("sent_at", fromIso).lt("sent_at", toIso).range(a, b));
+    for (const x of refs) { const m = monthKey(local(new Date(x.sent_at)).date); if (B[m]) B[m].refunds += x.amount; }
+    const gross = sum(Object.values(by)), refundsTotal = sum(refs.map((x) => x.amount));
+    // затраты
+    const exp = await fetchAll((a, b) => db.from("expenses").select("category,amount,spent_on").gte("spent_on", from).lte("spent_on", to).range(a, b));
+    const ex: Record<string, number> = { utilities: 0, operating: 0, equipment_rent: 0, equipment_sale: 0, merch: 0 };
+    for (const x of exp) { ex[x.category] += x.amount; const m = monthKey(x.spent_on); if (B[m]) B[m][x.category] += x.amount; }
+    const pay = await payrollFor(s, from, to);
+    for (const [m, v] of Object.entries(pay.by_month)) if (B[m]) B[m].payroll += v;
+    const rent = rentBetween(s.finance, from, to);
+    for (const r of rent) if (B[r.month]) B[r.month].rent += r.amount;
+    const rentTotal = sum(rent.map((r) => r.amount));
+    const expTotal = pay.total + rentTotal + sum(Object.values(ex));
+    // загрузка сетапов (уроки школы) за период
+    let schoolDays = 0;
+    for (let d = from; d <= to; d = addDays(d, 1)) if (s.schedule.school_days.includes(weekdayOf(d))) schoolDays++;
+    const slots = Math.max(1, Math.floor((s.schedule.close_hour - s.schedule.open_hour) / (s.schedule.slot_minutes / 60)));
+    const { data: setups } = await db.from("setups").select("id,name").eq("active", true);
+    const ls = await fetchAll((a, b) => db.from("lessons").select("setup_id,status").in("status", ACTIVE_LESSON).gte("starts_at", fromIso).lt("starts_at", toIso).range(a, b));
+    const load = (setups ?? []).map((st: any) => {
+      const n = ls.filter((l) => l.setup_id === st.id).length, cap = schoolDays * slots;
+      return { setup: st.name, lessons: n, capacity: cap, pct: cap ? Math.round(100 * n / cap) : 0 };
+    });
+    return {
+      from, to,
+      income: { gross, refunds: refundsTotal, net: gross - refundsTotal, by },
+      expense: { total: expTotal, payroll: pay.total, rent: rentTotal, ...ex },
+      profit: gross - refundsTotal - expTotal,
+      months: months.map((m) => {
+        const x = B[m]; const inc = x.income - x.refunds; const ee = x.payroll + x.rent + x.utilities + x.operating + x.equipment_rent + x.equipment_sale + x.merch;
+        return { month: m, income: inc, expense: ee, profit: inc - ee };
+      }),
+      payroll: pay.teachers.map((t: any) => ({ name: t.name, pay_pct: t.pay_pct, lessons: t.lessons, base: t.base, payout: t.payout })),
+      rent, load,
+    };
+  },
+};

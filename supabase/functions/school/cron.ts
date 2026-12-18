@@ -1,5 +1,7 @@
 // Фоновые задачи: снятие просроченных броней, напоминания, закрытие абонементов. Вызывается pg_cron.
 import { db, esc, fmtDateTime, getSettings, json, local, notifyStaff, notifyUser } from "./core.ts";
+import { indivCron } from "./indiv.ts";
+import { proposalsCron } from "./proposals.ts";
 
 export async function handleCron(req: Request): Promise<Response> {
   const s = await getSettings();
@@ -28,6 +30,9 @@ export async function handleCron(req: Request): Promise<Response> {
         await db.from("subscriptions").update({ transfers_used: Math.max(0, (sub?.transfers_used ?? 1) - 1) }).eq("id", l.subscription_id);
       }
       await notifyUser(l.student_id, `⌛️ Перенос не подтверждён (нет чека доплаты). Урок остаётся в прежнее время.`);
+    } else if (!l.subscription_id) {
+      await notifyUser(l.student_id, `⌛️ Индив ${fmtDateTime(l.starts_at)} снят: чек не был загружен вовремя. Запишитесь снова в приложении.`);
+      await notifyUser(l.teacher_id, `ℹ️ Индив ${fmtDateTime(l.starts_at)} снят: резидент не оплатил вовремя. Время снова свободно.`);
     }
   }
   log.lesson_holds_expired = lh?.length ?? 0;
@@ -66,9 +71,12 @@ export async function handleCron(req: Request): Promise<Response> {
   }
   log.subs_finished = exp?.length ?? 0;
 
-  // 6. Утренняя сводка персоналу (в 9:xx по Алматы)
+  // 6. Индивы: второй круг преподавателей и закрытие заявок; предложения менеджера: напоминания и снятие времени
+  Object.assign(log, await indivCron(now), await proposalsCron(s, now));
+
+  // 7. Утренняя сводка персоналу (в 9:xx по Алматы, один раз)
   const l = local(now);
-  if (l.hour === 9 && l.minute < 10) {
+  if (l.hour === 9 && l.minute < 5) {
     const { count: pend } = await db.from("payments").select("id", { count: "exact", head: true }).eq("status", "pending");
     const { count: leads } = await db.from("leads").select("id", { count: "exact", head: true }).eq("status", "new");
     if ((pend ?? 0) + (leads ?? 0) > 0) await notifyStaff(`☀️ Доброе утро! Чеков на проверке: ${pend ?? 0}, новых заявок: ${leads ?? 0}.`);

@@ -4,7 +4,7 @@ import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2";
 export const TZ_OFFSET_H = 5; // Алматы, UTC+5
 export const BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN_UND_DJ") || "";
 
-export const db: SupabaseClient = createClient(
+export const db: SupabaseClient<any, "school", "school"> = createClient<any, "school", "school">(
   Deno.env.get("SUPABASE_URL")!,
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
   { auth: { persistSession: false }, db: { schema: "school" } },
@@ -85,15 +85,16 @@ export async function tgApi(method: string, body: Record<string, unknown>) {
   }
 }
 
-export async function notifyUser(userId: string, text: string, withAppButton = true) {
+export async function notifyUser(userId: string, text: string, withAppButton = true, query = "") {
   const { data: u } = await db.from("users").select("tg_id").eq("id", userId).maybeSingle();
   if (!u?.tg_id) return; // карточка без Telegram: писать некуда
-  await notifyTg(u.tg_id, text, withAppButton);
+  await notifyTg(u.tg_id, text, withAppButton, query);
 }
 
-export async function notifyTg(tgId: number, text: string, withAppButton = true) {
+export async function notifyTg(tgId: number, text: string, withAppButton = true, query = "") {
   const s = await getSettings();
-  const url = s.internal?.app_url;
+  const base = s.internal?.app_url;
+  const url = base && query ? base + (base.includes("?") ? "&" : "?") + query : base;
   const body: Record<string, unknown> = { chat_id: tgId, text, parse_mode: "HTML", disable_web_page_preview: true };
   if (withAppButton && url) {
     body.reply_markup = { inline_keyboard: [[{ text: "Открыть UNDERFOUND", web_app: { url } }]] };

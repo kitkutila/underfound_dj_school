@@ -101,7 +101,8 @@ function leadCard(x, stage) {
     <p class="small muted">${fdt(x.created_at)}</p>
     <label>Заметка менеджера</label><textarea data-note="${x.id}">${esc(x.manager_note || "")}</textarea>
     <div class="row wrap" style="margin-top:8px">
-      ${x.user && stage !== "closed" ? `<button class="btn sm primary" data-lenr="${x.id}">Записать</button>` : ""}
+      ${stage !== "closed" ? `<button class="btn sm primary" data-lofr="${x.id}">Собрать предложение</button>` : ""}
+      ${x.user && stage !== "closed" && x.type !== "rental" ? `<button class="btn sm" data-lenr="${x.id}">Записать</button>` : ""}
       ${stage === "new" ? `<button class="btn sm" data-lst="${x.id}" data-to="contacted">В обсуждение</button>` : ""}
       ${stage === "closed" ? `<button class="btn sm" data-lst="${x.id}" data-to="contacted">Вернуть в работу</button>` : `<button class="btn sm danger" data-lst="${x.id}" data-to="lost">Отказ</button>`}
       <button class="btn sm ghost" data-lnote="${x.id}">Сохранить заметку</button></div></div>`;
@@ -110,6 +111,7 @@ function bindLeads(box, leads) {
   const note = (id) => q(box, `[data-note="${id}"]`).value;
   box.querySelectorAll("[data-lst]").forEach((b) => b.onclick = async () => { const id = b.dataset.lst; await run(() => api("lead_update", { id, status: b.dataset.to, manager_note: note(id) }), b.dataset.to === "lost" ? "Перенесено в отказы" : "Готово"); renderAdmin(); });
   box.querySelectorAll("[data-lnote]").forEach((b) => b.onclick = async () => { const id = b.dataset.lnote; await run(() => api("lead_update", { id, manager_note: note(id) }), "Заметка сохранена"); });
+  box.querySelectorAll("[data-lofr]").forEach((b) => b.onclick = () => { const x = leads.find((y) => y.id === b.dataset.lofr); offerBuilder({ student: x.user, lead_id: x.id, kind: LEAD_KIND[x.type] || "subscription" }); });
   box.querySelectorAll("[data-lenr]").forEach((b) => b.onclick = () => {
     const x = leads.find((y) => y.id === b.dataset.lenr);
     enrollSheet({ student: x.user, lead_id: x.id, kind: x.type === "trial" ? "trial" : x.type === "weekend_lesson" ? "weekend" : "subscription" });
@@ -175,19 +177,21 @@ function refundsBlock(all, kinds) {
 async function aPipe(box, stage, group) {
   const kinds = REFUND_KINDS[group];
   const [d, refunds] = await Promise.all([api("pipeline", { group, stage }), stage === "closed" ? api("refunds_list", { all: true }) : []]);
-  const leads = d.leads || [], subs = d.subs || [], lessons = d.lessons || [], rents = d.rentals || [];
+  const leads = d.leads || [], subs = d.subs || [], lessons = d.lessons || [], rents = d.rentals || [], props = d.proposals || [], reqs = d.requests || [];
   const enrollBtn = group !== "rent" && stage !== "closed" ? `<button class="btn primary" id="new">+ Записать на урок</button>` : "";
-  let html = enrollBtn;
+  let html = enrollBtn + (stage !== "closed" ? `<button class="btn ${enrollBtn ? "" : "primary"}" id="newOffer">+ Собрать предложение</button>` : "");
   if (stage === "new") {
     html += section("Заявки", leads.map((x) => leadCard(x, stage)).join(""));
     html += section("Бронь ждёт оплаты", rents.map((r) => rentCard(r, stage)).join(""));
     if (!leads.length && !rents.length) html += empty(group === "rent" ? "Новых броней нет." : "Новых заявок нет.");
   } else if (stage === "discuss") {
     html += section("Заявки в обсуждении", leads.map((x) => leadCard(x, stage)).join(""));
+    html += section("Предложения менеджера", props.map(propCard).join(""), props.length || null);
+    html += section("Заявки на индив ждут преподавателя", reqs.map(reqRowHtml).join(""), reqs.length || null);
     html += section(group === "course" ? "Ждут оплаты абонемента" : "", subs.map((s) => subCard(s, stage)).join(""));
     html += section(group === "course" ? "Доплаты за перенос" : "Ждут оплаты", lessons.map((l) => lessonCard(l, stage)).join(""));
     html += section(group === "rent" ? "Проверка чеков и запросы «Дополнительно»" : "", rents.map((r) => rentCard(r, stage)).join(""));
-    if (!leads.length && !subs.length && !lessons.length && !rents.length) html += empty("Сейчас ничего не обсуждается.");
+    if (!leads.length && !subs.length && !lessons.length && !rents.length && !props.length && !reqs.length) html += empty("Сейчас ничего не обсуждается.");
   } else if (stage === "enrolled") {
     html += subs.map((s) => subCard(s, stage)).join("") + lessons.map((l) => lessonCard(l, stage)).join("") + rents.map((r) => rentCard(r, stage)).join("");
     if (!subs.length && !lessons.length && !rents.length) html += empty(group === "rent" ? "Подтверждённых броней нет." : "Записанных нет.");
@@ -199,9 +203,12 @@ async function aPipe(box, stage, group) {
       + lessons.map((l) => closedRow(`${fdt(l.starts_at)}`, `${esc(uname(l.student))} → ${esc(l.teacher && l.teacher.display_name)}`, null, "", l.status)).join("")
       + rents.map((r) => closedRow(`${fdt(r.starts_at)}–${ftime(r.ends_at)}`, esc(uname(r.renter)), r.cancelled_at, r.cancel_reason, r.status)).join("");
     html += section("Отказы и отмены", cl);
+    html += section("Предложения без ответа", props.map(propCard).join(""), props.length || null);
   }
   box.innerHTML = html;
   const nb = q(box, "#new"); if (nb) nb.onclick = () => enrollSheet({ kind: group === "indiv" ? "weekend" : undefined });
+  const no = q(box, "#newOffer"); if (no) no.onclick = () => offerBuilder({ kind: { course: "subscription", indiv: "indiv", rent: "rental" }[group] });
+  bindOffers(box, props, reqs);
   bindLeads(box, leads); bindPayActions(box); bindRefunds(box);
   box.querySelectorAll("[data-scx]").forEach((b) => {
     const s = subs.find((x) => x.id === b.dataset.scx);

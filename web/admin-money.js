@@ -188,6 +188,13 @@ async function aSettings(box) {
       <button class="btn primary" data-save="school">Сохранить</button></div>
     <div class="card" id="team"><h3>Команда</h3><label class="check"><input type="checkbox" id="appr" ${st.team && st.team.teacher_approval ? "checked" : ""}> Новых преподавателей от администратора согласует фаундер</label>
       <button class="btn primary" id="saveTeam">Сохранить</button></div>
+    <div class="card" id="ind"><h3>Индивы: подбор преподавателей</h3>
+      <p class="small muted">Резидент выбирает время, система находит подходящих преподавателей (по темам, окнам и свободной студии) и сначала предлагает тем, у кого меньше всего индивов за период.</p>
+      ${[["first_count", "Сколько преподавателей получают заявку сразу"], ["first_minutes", "Через сколько минут подключаем остальных"], ["total_minutes", "Сколько всего ждём ответа, мин"], ["min_lead_hours", "Записаться можно не позже чем за, ч"], ["window_days", "Окно записи вперёд, дн."], ["max_slots", "Вариантов времени в одной заявке"], ["max_open", "Активных заявок у одного резидента"], ["fair_days", "Период для справедливой раздачи, дн."]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(st.indiv || {})[k] ?? ""}">`).join("")}
+      <button class="btn primary" data-save="indiv">Сохранить</button></div>
+    <div class="card" id="prp"><h3>Предложения менеджера</h3>
+      ${[["hold_minutes", "Держим время после отправки, мин"], ["extend_minutes", "Продление (один раз), мин"], ["remind_before_minutes", "Напомнить за … мин до конца"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(st.proposal || {})[k] ?? ""}">`).join("")}
+      <button class="btn primary" data-save="proposal">Сохранить</button></div>
     <div class="card" id="pay"><h3>Реквизиты для оплаты</h3><textarea data-k="details">${esc(st.payment.details)}</textarea><button class="btn primary" data-save="payment">Сохранить</button></div>
     <div class="card" id="of"><h3>Оферта (версия ${st.offer.version})</h3><textarea data-k="text" style="min-height:160px">${esc(st.offer.text)}</textarea>
       <label class="check"><input type="checkbox" id="bump"> Новая версия — попросить всех принять заново</label><button class="btn primary" data-save="offer">Сохранить оферту</button></div>`);
@@ -196,7 +203,7 @@ async function aSettings(box) {
     await run(() => api("settings_set", { key: "team", value: { ...(st.team || {}), teacher_approval: q(box, "#appr").checked } }), "Сохранено");
     const me = await api("me"); S.settings = me.settings;
   };
-  const cardOf = { prices: "#pr", schedule: "#sc", policy: "#pol", school: "#sch", payment: "#pay", offer: "#of" };
+  const cardOf = { prices: "#pr", schedule: "#sc", policy: "#pol", school: "#sch", payment: "#pay", offer: "#of", indiv: "#ind", proposal: "#prp" };
   box.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
     const key = b.dataset.save; const c = q(box, cardOf[key]);
     const value = { ...(key === "policy" ? S.settings.policy : st[key]) };
@@ -205,4 +212,5 @@ async function aSettings(box) {
     await run(() => api("settings_set", { key, value }), "Сохранено");
     const me = await api("me"); S.settings = me.settings;
   });
+  await topicsSettings(box);
 }

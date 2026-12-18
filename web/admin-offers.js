@@ -1,0 +1,166 @@
+// ================= АДМИН: ПРЕДЛОЖЕНИЯ ДЛЯ РЕЗИДЕНТОВ, ЗАЯВКИ НА ИНДИВ, ТЕМЫ =================
+// Загружается раньше app.js: на верхнем уровне только объявления.
+const LEAD_KIND = { trial: "trial", waitlist: "subscription", course: "subscription", weekend_lesson: "indiv", rental: "rental" };
+const botLink = (code) => `https://t.me/${S.settings.bot || "BOT"}?start=prop_${code}`;
+
+function propCard(x) {
+  const who = x.student ? esc(uname(x.student)) + ulink(x.student) : `@${esc(x.student_username || "?")} <span class="chip">ещё не открывал бота</span>`;
+  const live = ["sent", "opened"].includes(x.status);
+  return `<div class="card"><div class="row between"><b>${PROP_KIND[x.kind]}</b>${chip(x.status)}</div>
+    <p>${who}</p>
+    <p class="small muted">${x.teacher ? esc(x.teacher.display_name) + " · " : ""}${x.setup ? esc(x.setup.name) + " · " : ""}${fdt(x.slots[0].starts_at)} · <b>${money(x.amount)}</b></p>
+    ${live ? `<p class="small muted">Время держится до ${ftime(x.hold_until)}${x.extended ? " (продлено)" : ""}${x.status === "opened" ? " · резидент открыл" : ""}</p>` : ""}
+    <div class="row wrap" style="margin-top:8px">
+      ${x.status === "draft" ? `<button class="btn sm primary" data-psend="${x.id}">Отправить</button><button class="btn sm" data-pedit="${x.id}">Изменить</button>` : ""}
+      ${live ? `<button class="btn sm" data-plink="${x.id}">Ссылка</button>` : ""}
+      ${["draft", "sent", "opened"].includes(x.status) ? `<button class="btn sm danger" data-pcx="${x.id}">${x.status === "draft" ? "Удалить" : "Отменить"}</button>` : ""}
+    </div></div>`;
+}
+function reqRowHtml(r) {
+  const nm = (u) => esc([u && u.first_name, u && u.last_name].filter(Boolean).join(" ") || (u && u.username ? "@" + u.username : "Резидент"));
+  return `<div class="card"><div class="row between"><b>${esc(r.topic ? r.topic.name : "Любая тема")}</b>${chip(r.status)}</div>
+    <p>${nm(r.student)}${ulink(r.student)} → ${esc(r.teacher ? r.teacher.display_name : "любой преподаватель")}</p>
+    <p class="small muted">${(r.slots || []).map((s) => fdt(s)).join(" · ")}</p>
+    <p class="small muted">Ждём преподавателей до ${ftime(r.expires_at)}</p>
+    <button class="btn sm danger" data-rqx="${r.id}">Отменить заявку</button></div>`;
+}
+function bindOffers(box, props, reqs) {
+  const find = (id) => props.find((x) => x.id === id);
+  box.querySelectorAll("[data-psend]").forEach((b) => b.onclick = () => sendProposal(b.dataset.psend));
+  box.querySelectorAll("[data-pedit]").forEach((b) => b.onclick = () => { const x = find(b.dataset.pedit); offerBuilder({ draft: x, student: x.student, kind: x.kind }); });
+  box.querySelectorAll("[data-plink]").forEach((b) => b.onclick = () => { const x = find(b.dataset.plink); linkSheet({ code: x.code, link: botLink(x.code), dm: !!x.student_id, username: x.student_username || (x.student && x.student.username), title: "Ссылка на предложение" }); });
+  box.querySelectorAll("[data-pcx]").forEach((b) => b.onclick = async () => { await run(() => api("proposal_cancel", { id: b.dataset.pcx }), "Предложение снято"); renderAdmin(); });
+  box.querySelectorAll("[data-rqx]").forEach((b) => b.onclick = async () => { await run(() => api("indiv_request_cancel", { id: b.dataset.rqx }), "Заявка отменена"); renderAdmin(); });
+}
+async function sendProposal(id) {
+  const r = await run(() => api("proposal_send", { id }));
+  linkSheet({ ...r, link: r.link, title: "Предложение отправлено" });
+  renderAdmin();
+}
+function linkSheet({ code, link, dm, username, title }) {
+  const text = `Привет! Подготовили для тебя предложение UNDERFOUND со сметой и оплатой: ${link}`;
+  sheet(`<h2>${title}</h2>
+    ${dm ? `<p>Резиденту ушло сообщение в бот с кнопкой «Открыть предложение».</p><p class="small muted">Если нужно, продублируйте ссылку сами:</p>`
+      : `<p>Бот не может написать первым человеку, который его ещё не открывал. Отправьте ему ссылку сами — по ней он попадёт в бот и увидит смету.</p>`}
+    <div class="card"><p class="small" style="word-break:break-all">${esc(link)}</p><p class="small muted">Код: ${esc(code)}</p></div>
+    <button class="btn primary" id="cp">Скопировать сообщение со ссылкой</button>
+    ${username ? `<a class="btn" href="#" data-open="https://t.me/${esc(username)}" style="display:block;text-align:center;text-decoration:none">Открыть чат с @${esc(username)}</a>` : ""}
+    <button class="btn ghost" id="cl">Закрыть</button>`, (el) => {
+    q(el, "#cl").onclick = closeSheet;
+    q(el, "#cp").onclick = async () => { try { await navigator.clipboard.writeText(text); toast("Скопировано"); } catch (_) { sheet(`<p>Скопируйте текст:</p><textarea readonly onclick="this.select()">${esc(text)}</textarea>`); } };
+  });
+}
+
+// ---------- конструктор предложения ----------
+async function offerBuilder(pre = {}) {
+  sheet(`<p class="muted">Загрузка…</p>`);
+  const [teachers0, setups, extras] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("rental_extras_list").catch(() => [])]);
+  const teachers = teachers0.filter((t) => t.active);
+  const d = pre.draft || null, P = (d && d.params) || {};
+  let student = pre.student || (d && d.student_username ? { id: null, username: d.student_username } : null);
+  let hour = P.start_hour ?? null, rentHours = [];
+  const kind0 = pre.kind || (d && d.kind) || "subscription";
+  const hrOpt = [1, 1.5, 2, 3].map((h) => `<option value="${h}" ${Number(P.hours ?? S.settings.schedule.lesson_minutes / 60) === h ? "selected" : ""}>${hrsTxt(h)}</option>`).join("");
+  const pol = S.settings.policy || {};
+  sheet(`<h2>${d ? "Изменить предложение" : "Собрать предложение"}</h2>
+    <p class="small muted">Соберите смету, проверьте и отправьте: резидент получит ссылку, откроет смету и сможет сразу оплатить. Время держится ${Math.round(((S.settings.proposal || {}).hold_minutes || 120) / 60 * 10) / 10} ч.</p>
+    <label>Кому</label><div id="stu"></div>
+    <label>Что предлагаем</label><select id="kind">${Object.entries(PROP_KIND).map(([k, v]) => `<option value="${k}" ${k === kind0 ? "selected" : ""}>${v}</option>`).join("")}</select>
+    <div id="tBox"><label>Преподаватель</label><select id="t">${teachers.map((t) => `<option value="${t.user_id}" ${t.user_id === (P.teacher_id || (d && d.teacher_id)) ? "selected" : ""}>${esc(t.display_name)}${t.setup ? " · " + esc(t.setup.name) : ""}</option>`).join("")}</select></div>
+    <div id="pairBox"><label>Дни</label><select id="pair"><option value="mon_wed" ${P.day_pair === "mon_wed" ? "selected" : ""}>Пн + Ср</option><option value="tue_thu" ${P.day_pair === "tue_thu" ? "selected" : ""}>Вт + Чт</option></select></div>
+    <div id="suBox"><label>Сетап</label><select id="su">${setups.filter((x) => x.active !== false).map((x) => `<option value="${x.id}" ${x.id === P.setup_id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>
+    <label id="dl">Дата</label><input type="date" id="date" value="${P.date || P.start_date || localDate()}">
+    <div id="hrBox"><label>Длительность</label><select id="hrs">${hrOpt}</select></div>
+    <div id="nBox"><label>Сколько часов аренды</label><input id="n" type="number" min="${S.settings.schedule.min_rental_hours}" max="12" value="${P.hours || 2}"></div>
+    <button class="btn" id="find">Найти свободное время</button><div id="slots"></div>
+    <div id="exBox">${extras.length ? `<label>Доп. оборудование</label><div class="card" style="padding:6px 14px">${extras.map((x) => `<label class="check"><input type="checkbox" data-ex="${x.id}" ${(P.extras || []).includes(x.id) ? "checked" : ""}><span style="flex:1">${esc(x.name)}</span><b class="small">+${money(x.price)}${x.price_type === "per_hour" ? "/ч" : ""}</b></label>`).join("")}</div>` : ""}</div>
+    <div id="xfBox"><label>Переносов (0 — нельзя)</label><input id="xm" type="number" min="0" max="10" value="${P.xfer_max ?? pol.indiv_xfer_max ?? 1}">
+      <label>Штраф за перенос, %</label><input id="xp" type="number" min="0" max="100" value="${P.xfer_pct ?? pol.indiv_xfer_pct ?? 0}">
+      <label>Новая дата не позже чем через, дн.</label><input id="xd" type="number" min="0" max="90" value="${P.xfer_days ?? pol.indiv_xfer_days ?? 14}"></div>
+    <label>Своя итоговая сумма, ₸ (пусто — по прайсу)</label><input id="amt" type="number" min="0" placeholder="по прайсу" value="">
+    <label>Сообщение резиденту (необязательно)</label><textarea id="note" maxlength="500" placeholder="Например: подобрали время под ваши пожелания">${esc((d && d.note) || "")}</textarea>
+    <button class="btn primary" id="go" disabled>Собрать смету</button>`, (el) => {
+    const drawStu = () => {
+      q(el, "#stu").innerHTML = student ? `<div class="row between card" style="margin:0"><span>${student.id ? esc(uname(student)) + (student.username ? " · @" + esc(student.username) : "") : "@" + esc(student.username)}</span><button class="btn sm ghost" id="chg">Сменить</button></div>`
+        : `<input id="sq" placeholder="Имя, @username или телефон"><div id="sr"></div>`;
+      if (student) { q(el, "#chg").onclick = () => { student = null; drawStu(); }; return; }
+      let tmo; q(el, "#sq").oninput = () => { clearTimeout(tmo); tmo = setTimeout(async () => {
+        const txt = val(el, "#sq").trim(), nick = txt.replace(/^@/, "");
+        const r = txt ? await api("users_list", { q: nick }) : [];
+        q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}</div>`).join("")
+          + (/^[A-Za-z0-9_]{4,32}$/.test(nick) && !r.some((u) => (u.username || "").toLowerCase() === nick.toLowerCase()) ? `<div class="list-item tap" data-nick="${esc(nick)}">Использовать @${esc(nick)} (ещё не открывал бота)</div>` : "")
+          || `<p class="small muted">Не найдено.</p>`;
+        q(el, "#sr").querySelectorAll("[data-u]").forEach((x) => x.onclick = () => { student = r.find((u) => u.id === x.dataset.u); drawStu(); });
+        q(el, "#sr").querySelectorAll("[data-nick]").forEach((x) => x.onclick = () => { student = { id: null, username: x.dataset.nick }; drawStu(); });
+      }, 300); };
+    };
+    drawStu();
+    const sync = () => {
+      const k = val(el, "#kind"), isR = k === "rental";
+      q(el, "#tBox").style.display = isR ? "none" : ""; q(el, "#suBox").style.display = isR ? "" : "none";
+      q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#hrBox").style.display = k === "indiv" ? "" : "none";
+      q(el, "#nBox").style.display = isR ? "" : "none"; q(el, "#exBox").style.display = isR ? "" : "none"; q(el, "#xfBox").style.display = k === "indiv" ? "" : "none";
+      q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата";
+      hour = null; q(el, "#slots").innerHTML = ""; q(el, "#go").disabled = true;
+    };
+    q(el, "#kind").onchange = sync; sync();
+    hour = d ? (P.start_hour ?? null) : null;
+    ["#t", "#pair", "#su", "#date", "#hrs", "#n"].forEach((s) => { const i = q(el, s); if (i) i.addEventListener("change", () => { hour = null; q(el, "#slots").innerHTML = ""; q(el, "#go").disabled = true; }); });
+    const pick = (b) => { q(el, "#slots").querySelectorAll(".slot").forEach((x) => x.classList.remove("on")); b.classList.add("on"); hour = Number(b.dataset.h); q(el, "#go").disabled = false; haptic(); };
+    q(el, "#find").onclick = async () => {
+      const k = val(el, "#kind"), date = val(el, "#date");
+      if (!date) return toast("Укажите дату", true);
+      if (["indiv", "rental"].includes(k) && !S.settings.schedule.rental_days.includes(wd(date))) return toast("Индивы и аренда — только Пт–Вс", true);
+      if (k === "rental") {
+        const n = Number(val(el, "#n")), r = await run(() => api("rental_slots", { date, setup_id: val(el, "#su") }));
+        const free = new Map(r.hours.map((h) => [h.hour, h.free]));
+        rentHours = r.hours.map((h) => h.hour).filter((h) => n >= r.min_hours && Array.from({ length: n }, (_, i) => free.get(h + i)).every(Boolean));
+        q(el, "#slots").innerHTML = rentHours.length ? `<div class="slots">${rentHours.map((h) => `<button class="slot" data-h="${h}">${hhmm(h)}</button>`).join("")}</div>` : `<p class="muted">В этот день нет свободных ${n} ч подряд.</p>`;
+      } else {
+        const r = await run(() => api("free_slots", { teacher_id: val(el, "#t"), kind: k === "indiv" ? "weekend" : k, day_pair: val(el, "#pair"), start_date: date, date, hours: val(el, "#hrs") }));
+        q(el, "#slots").innerHTML = (k === "subscription" && r.slots[0] ? `<p class="small muted">Даты: ${r.slots[0].dates.map((x) => fdate(x).slice(0, 5)).join(", ")}</p>` : "")
+          + `<div class="slots">${r.slots.map((s) => `<button class="slot ${s.ok ? "" : "off"}" data-h="${s.hour}" ${s.ok ? "" : "disabled"} title="${(s.conflicts || []).join(", ")}">${hhmm(s.hour)}</button>`).join("")}</div>`;
+      }
+      q(el, "#slots").querySelectorAll("[data-h]").forEach((b) => { b.onclick = () => pick(b); if (hour != null && Number(b.dataset.h) === hour) pick(b); });
+    };
+    if (d) q(el, "#find").click();
+    q(el, "#go").onclick = async () => {
+      if (!student) return toast("Выберите резидента или введите его @ник", true);
+      const k = val(el, "#kind"), date = val(el, "#date");
+      const params = k === "rental" ? { date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex) }
+        : k === "subscription" ? { teacher_id: val(el, "#t"), day_pair: val(el, "#pair"), start_date: date, start_hour: hour }
+        : k === "trial" ? { teacher_id: val(el, "#t"), date, start_hour: hour }
+        : { teacher_id: val(el, "#t"), date, start_hour: hour, hours: Number(val(el, "#hrs")), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") };
+      const body = { id: d ? d.id : undefined, kind: k, params, amount: val(el, "#amt"), note: val(el, "#note"), lead_id: pre.lead_id || (d && d.lead_id) || undefined };
+      if (student.id) body.student_id = student.id; else body.username = student.username;
+      const pr = await run(() => api("proposal_create", body));
+      draftSheet(pr, student, pre);
+    };
+  });
+}
+function draftSheet(pr, student, pre) {
+  sheet(`<h2>Смета готова</h2>
+    <div class="card"><div class="row between"><b>${PROP_KIND[pr.kind]}</b>${chip(pr.status)}</div>
+      <p class="small">${pr.kind === "subscription" ? `8 уроков, старт ${fdt(pr.slots[0].starts_at)}` : `${fdt(pr.slots[0].starts_at)} – ${ftime(pr.slots[0].ends_at)}`}</p>
+      <p class="small muted">Кому: ${student.id ? esc(uname(student)) : "@" + esc(student.username)}</p></div>
+    <div class="card">${kv((pr.lines || []).map((l) => [esc(l.t), money(l.a)]))}<div class="row between" style="margin-top:8px"><b>Итого</b><b>${money(pr.amount)}</b></div></div>
+    <p class="small muted">После отправки время будет зарезервировано на ${Math.round(((S.settings.proposal || {}).hold_minutes || 120) / 60 * 10) / 10} ч. За 15 минут до конца мы напомним резиденту, он сможет один раз продлить.</p>
+    <button class="btn primary" id="snd">Отправить резиденту</button><button class="btn" id="edt">Изменить</button><button class="btn ghost" id="later">Сохранить черновик</button>`, (el) => {
+    q(el, "#snd").onclick = () => sendProposal(pr.id);
+    q(el, "#edt").onclick = () => offerBuilder({ draft: pr, student, kind: pr.kind, lead_id: pre && pre.lead_id });
+    q(el, "#later").onclick = () => { closeSheet(); toast("Черновик сохранён в «Обсуждении»"); renderAdmin(); };
+  });
+}
+
+// ---------- темы индивов (настройки) ----------
+async function topicsSettings(box) {
+  const cat = { topics: [], ...(await api("indiv_catalog", { all: true }).catch(() => ({}))) };
+  const card = document.createElement("div");
+  card.className = "card"; card.id = "tps";
+  card.innerHTML = `<h3>Темы индивов</h3><p class="small muted">Преподаватели отмечают, какие темы ведут, и заявки приходят только им. «Любая тема» есть всегда.</p>
+    ${cat.topics.map((t) => `<div class="row between list-item"><span>${esc(t.name)}${t.active ? "" : ' <span class="chip">скрыта</span>'}</span><button class="btn sm ghost" data-ta="${t.id}" data-on="${t.active ? 1 : 0}">${t.active ? "Скрыть" : "Показать"}</button></div>`).join("")}
+    <div class="row" style="margin-top:8px"><input id="tn" maxlength="40" placeholder="Новая тема, например «Сведение»"><button class="btn sm primary" id="tadd">Добавить</button></div>`;
+  box.appendChild(card);
+  card.querySelectorAll("[data-ta]").forEach((b) => b.onclick = async () => { await run(() => api("topic_upsert", { id: b.dataset.ta, name: cat.topics.find((t) => t.id === b.dataset.ta).name, active: b.dataset.on !== "1" })); renderAdmin(); });
+  q(card, "#tadd").onclick = async () => { const n = val(card, "#tn").trim(); if (!n) return; await run(() => api("topic_upsert", { name: n }), "Тема добавлена"); renderAdmin(); };
+}

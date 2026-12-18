@@ -105,14 +105,14 @@ async function aTeam(box, sid) {
 }
 const rolesChips = (u) => (u.roles || []).map((r) => `<span class="chip ${r === "owner" ? "acc" : ""}">${ROLE_NAME[r] || r}</span>`).join(" ");
 async function teamTeachers(box) {
-  const [list, setups, reqs] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list")]);
+  const [list, setups, reqs, cat] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list"), api("indiv_catalog", { all: true }).catch(() => ({ topics: [] }))]);
   const isF = isOwner(), approval = S.settings.team && S.settings.team.teacher_approval;
   box.innerHTML = `<button class="btn primary" id="addT">+ Добавить преподавателя</button>
     ${!isF && approval ? `<p class="small muted">Новых преподавателей согласует фаундер.</p>` : ""}
     ${reqs.length ? `<h3>На согласовании</h3>` + reqs.map((r) => `<div class="card"><b>${esc(uname(r.user))}</b>${ulink(r.user)}<p class="small muted">Предложил: ${esc(uname(r.by))}${r.note ? " · " + esc(r.note) : ""}</p>
       ${isF ? `<div class="row"><button class="btn sm primary" data-ap="${r.id}">Одобрить</button><button class="btn sm danger" data-rj="${r.id}">Отклонить</button></div>` : `<span class="chip warn">ждёт фаундера</span>`}</div>`).join("") : ""}
     <h3 style="margin-top:16px">Анкеты преподавателей <span class="muted">${list.length}</span></h3>
-    ${list.map((t) => `<details class="card" data-k="t-${t.user_id}" ${isOpen("t-" + t.user_id) ? "open" : ""}><summary>${esc(t.display_name || uname(t.user))}${isF ? ` <span class="chip ${t.pay_pct ? "ok" : "warn"}">${t.pay_pct ? t.pay_pct + "%" : "% не задан"}</span>` : ""}${t.active ? "" : ' <span class="chip">скрыт</span>'}</summary>
+    ${list.map((t) => `<details class="card" data-k="t-${t.user_id}" ${isOpen("t-" + t.user_id) ? "open" : ""}><summary>${esc(t.display_name || uname(t.user))}${isF ? ` <span class="chip ${t.pay_pct ? "ok" : "warn"}">${t.pay_pct ? t.pay_pct + "%" : "% не задан"}</span>` : ""}${t.active ? "" : ' <span class="chip">скрыт</span>'} <span class="chip" title="индивов за 30 дней">индивов: ${t.indiv_30d ?? 0}</span></summary>
       <div data-t="${t.user_id}">
       <label>Имя на сайте</label><input data-f="display_name" value="${esc(t.display_name || "")}">
       <label>Стиль</label><input data-f="style" value="${esc(t.style || "")}" placeholder="House, Techno…">
@@ -121,6 +121,8 @@ async function teamTeachers(box) {
       ${isF ? `<label>Процент преподавателя от оплаты ученика, %</label><input data-f="pay_pct" type="number" min="0" max="100" value="${t.pay_pct || 0}">
         <p class="small muted">Зарплата начисляется автоматически: этот процент от оплаты ученика за каждый проведённый урок. Для абонемента — оплата ÷ число уроков.</p>`
         : ""}
+      <label>Темы индивов</label>${(cat.topics || []).map((tp) => `<label class="check"><input type="checkbox" data-tp="${tp.id}" ${(t.topic_ids || []).includes(tp.id) ? "checked" : ""}> <span>${esc(tp.name)}</span></label>`).join("") || `<p class="small muted">Темы добавляются в Настройках.</p>`}
+      <p class="small muted">Заявки на индивы приходят только по отмеченным темам и только в окна преподавателя в Пт–Вс (их он задаёт в своём кабинете). «Индивов» — сколько он провёл или получил за 30 дней: по нему распределяем новые заявки поровну.</p>
       <p class="small muted" style="margin-top:10px">Сетап: <b>${esc((setups.find((s) => s.id === t.setup_id) || {}).name || "не выбран")}</b> — выбирает преподаватель в своём кабинете.</p>
       <label class="check"><input type="checkbox" data-f="active" ${t.active ? "checked" : ""}> Показывать и записывать</label>
       <button class="btn sm primary" data-save>Сохранить</button></div></details>`).join("") || empty("Преподавателей пока нет.")}`;
@@ -132,6 +134,7 @@ async function teamTeachers(box) {
     const p = { user_id: c.dataset.t };
     c.querySelectorAll("[data-f]").forEach((i) => p[i.dataset.f] = i.type === "checkbox" ? i.checked : i.value);
     await run(() => api("teacher_upsert", p), "Сохранено");
+    if ((cat.topics || []).length) await run(() => api("teacher_topics_set", { teacher_id: c.dataset.t, topic_ids: [...c.querySelectorAll("[data-tp]")].filter((x) => x.checked).map((x) => x.dataset.tp) }));
     renderAdmin();
   });
 }

@@ -63,9 +63,9 @@ const LEAD_SEL = "*, user:users(id,first_name,last_name,username,phone,roles)";
 async function computeCounts() {
   const nowIso = new Date().toISOString();
   const cnt = async (t: string, f: (q: any) => any) => (await f(db.from(t).select("id", { count: "exact", head: true }))).count ?? 0;
-  const [cNew, cDisc, iNew, iDisc, subsPend, courseHold, indivHold, rentHold, rentPend, gear, certPend, teacherReq, issues, refs, prodPays, prods, rr] = await Promise.all([
-    cnt("leads", (q) => q.in("type", ["trial", "waitlist"]).eq("status", "new")),
-    cnt("leads", (q) => q.in("type", ["trial", "waitlist"]).eq("status", "contacted")),
+  const [cNew, cDisc, iNew, iDisc, subsPend, courseHold, indivHold, rentHold, rentPend, gear, certPend, teacherReq, issues, refs, prodPays, prods, rr, rentNew, rentDisc, props, indivOpen] = await Promise.all([
+    cnt("leads", (q) => q.in("type", ["trial", "waitlist", "course"]).eq("status", "new")),
+    cnt("leads", (q) => q.in("type", ["trial", "waitlist", "course"]).eq("status", "contacted")),
     cnt("leads", (q) => q.eq("type", "weekend_lesson").eq("status", "new")),
     cnt("leads", (q) => q.eq("type", "weekend_lesson").eq("status", "contacted")),
     cnt("subscriptions", (q) => q.eq("status", "pending_payment")),
@@ -81,16 +81,21 @@ async function computeCounts() {
     db.from("payments").select("ref_id").eq("purpose", "product").eq("status", "pending").limit(200),
     db.from("products").select("id,category").limit(500),
     db.from("rentals").select("status,requests").eq("status", "confirmed").gte("ends_at", nowIso).limit(500),
+    cnt("leads", (q) => q.eq("type", "rental").eq("status", "new")),
+    cnt("leads", (q) => q.eq("type", "rental").eq("status", "contacted")),
+    db.from("proposals").select("kind").in("status", ["draft", "sent", "opened"]).limit(300),
+    cnt("indiv_requests", (q) => q.eq("status", "open")),
   ]);
+  const pc = (kinds: string[]) => (props.data ?? []).filter((x: any) => kinds.includes(x.kind)).length;
   const rentReq = (rr.data ?? []).filter((r: any) => Array.isArray(r.requests) && r.requests.some((x: any) => x.status === "pending")).length;
   const rk = (kinds: string[]) => (refs.data ?? []).filter((x: any) => kinds.includes(x.kind)).length;
   const cat = new Map((prods.data ?? []).map((x: any) => [x.id, x.category]));
   const prodBy = (c: string) => (prodPays.data ?? []).filter((x: any) => cat.get(x.ref_id) === c).length;
   const refundsTotal = (refs.data ?? []).length;
   return {
-    course: { new: cNew, discuss: cDisc + subsPend + courseHold, closed: rk(["subscription", "trial"]) },
-    indiv: { new: iNew, discuss: iDisc + indivHold, closed: rk(["weekend_lesson"]) },
-    rent: { new: rentHold, discuss: rentPend + rentReq, closed: rk(["rental"]) },
+    course: { new: cNew, discuss: cDisc + subsPend + courseHold + pc(["trial", "subscription"]), closed: rk(["subscription", "trial"]) },
+    indiv: { new: iNew, discuss: iDisc + indivHold + pc(["indiv"]) + indivOpen, closed: rk(["weekend_lesson"]) },
+    rent: { new: rentHold + rentNew, discuss: rentPend + rentReq + rentDisc + pc(["rental"]), closed: rk(["rental"]) },
     stock: { gear: gear + issues, sale: prodBy("shop"), merch: prodBy("merch") },
     team: { teachers: teacherReq },
     certs: { active: certPend, closed: rk(["certificate"]) },
@@ -215,7 +220,14 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const g = String(p.group), st = String(p.stage);
     if (!["course", "indiv", "rent"].includes(g) || !["new", "discuss", "enrolled", "closed"].includes(st)) fail("Неверный раздел");
     const nowIso = new Date().toISOString();
-    const leadTypes = g === "course" ? ["trial", "waitlist"] : ["weekend_lesson"];
+    const leadTypes = g === "course" ? ["trial", "waitlist", "course"] : g === "indiv" ? ["weekend_lesson"] : ["rental"];
+    const kinds = g === "course" ? ["trial", "subscription"] : g === "indiv" ? ["indiv"] : ["rental"];
+    const PROP_SEL = "*, student:users!proposals_student_id_fkey(id,first_name,last_name,username,phone), teacher:teachers!proposals_teacher_id_fkey(display_name), setup:setups(name)";
+    const props = async (statuses: string[], days = 0) => {
+      let q = db.from("proposals").select(PROP_SEL).in("kind", kinds).in("status", statuses).order("created_at", { ascending: false }).limit(100);
+      if (days) q = q.gte("created_at", new Date(Date.now() - days * 86400_000).toISOString());
+      return (await q).data ?? [];
+    };
     const leads = async (statuses: string[]) => (await db.from("leads").select(LEAD_SEL).in("type", leadTypes).in("status", statuses).order("created_at", { ascending: false }).limit(150)).data ?? [];
     const lessonsOf = async (f: (q: any) => any) => {
       const rows = (await f(db.from("lessons").select(LESSON_SEL))).data ?? [];
@@ -225,34 +237,38 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (g === "course") {
       if (st === "new") return { leads: await leads(["new"]) };
       if (st === "discuss") {
+        const proposals = await props(["draft", "sent", "opened"]);
         const subs = await withCounts((await db.from("subscriptions").select(SUB_SEL).eq("status", "pending_payment").order("created_at", { ascending: false }).limit(100)).data ?? []);
         const lessons = await lessonsOf((q) => q.eq("status", "hold").not("subscription_id", "is", null).order("starts_at").limit(100));
-        return { leads: await leads(["contacted"]), subs, lessons };
+        return { leads: await leads(["contacted"]), subs, lessons, proposals };
       }
       if (st === "enrolled") return { subs: await withCounts((await db.from("subscriptions").select(SUB_SEL).eq("status", "active").order("created_at", { ascending: false }).limit(200)).data ?? []) };
-      return { leads: await leads(["lost"]), subs: (await db.from("subscriptions").select(SUB_SEL).eq("status", "cancelled").order("cancelled_at", { ascending: false }).limit(100)).data ?? [] };
+      return { leads: await leads(["lost"]), subs: (await db.from("subscriptions").select(SUB_SEL).eq("status", "cancelled").order("cancelled_at", { ascending: false }).limit(100)).data ?? [], proposals: await props(["expired", "cancelled"], 30) };
     }
     if (g === "indiv") {
       if (st === "new") return { leads: await leads(["new"]) };
-      if (st === "discuss") return { leads: await leads(["contacted"]), lessons: await lessonsOf((q) => q.eq("status", "hold").is("subscription_id", null).order("starts_at").limit(100)) };
+      if (st === "discuss") {
+        const requests = (await db.from("indiv_requests").select("*, topic:lesson_topics(name), teacher:teachers!indiv_requests_teacher_id_fkey(display_name), student:users!indiv_requests_student_id_fkey(id,first_name,last_name,username,phone)").eq("status", "open").order("created_at", { ascending: false }).limit(50)).data ?? [];
+        return { leads: await leads(["contacted"]), lessons: await lessonsOf((q) => q.eq("status", "hold").is("subscription_id", null).order("starts_at").limit(100)), proposals: await props(["draft", "sent", "opened"]), requests };
+      }
       if (st === "enrolled") {
         const since = new Date(Date.now() - 14 * 86400_000).toISOString();
         return { lessons: await lessonsOf((q) => q.is("subscription_id", null).in("status", ["scheduled", "done", "no_show"]).gte("starts_at", since).order("starts_at").limit(300)) };
       }
       const since = new Date(Date.now() - 120 * 86400_000).toISOString();
-      return { leads: await leads(["lost"]), lessons: await lessonsOf((q) => q.is("subscription_id", null).in("status", ["cancelled", "burned"]).gte("starts_at", since).order("starts_at", { ascending: false }).limit(150)) };
+      return { leads: await leads(["lost"]), lessons: await lessonsOf((q) => q.is("subscription_id", null).in("status", ["cancelled", "burned"]).gte("starts_at", since).order("starts_at", { ascending: false }).limit(150)), proposals: await props(["expired", "cancelled"], 30) };
     }
     // аренда зала
     const rent = async (f: (q: any) => any) => (await f(db.from("rentals").select(RENT_SEL))).data ?? [];
-    if (st === "new") return { rentals: (await rent((q) => q.eq("status", "hold").order("starts_at").limit(100))).filter((r: any) => !r.hold_expires_at || r.hold_expires_at > nowIso) };
+    if (st === "new") return { rentals: (await rent((q) => q.eq("status", "hold").order("starts_at").limit(100))).filter((r: any) => !r.hold_expires_at || r.hold_expires_at > nowIso), leads: await leads(["new"]) };
     if (st === "discuss") {
       const pending = await rent((q) => q.eq("status", "pending").order("starts_at").limit(100));
       const conf = await rent((q) => q.eq("status", "confirmed").gte("ends_at", nowIso).order("starts_at").limit(200));
       const withReq = conf.filter((r: any) => Array.isArray(r.requests) && r.requests.some((x: any) => x.status === "pending"));
-      return { rentals: [...pending, ...withReq].sort((a: any, b: any) => a.starts_at.localeCompare(b.starts_at)) };
+      return { rentals: [...pending, ...withReq].sort((a: any, b: any) => a.starts_at.localeCompare(b.starts_at)), leads: await leads(["contacted"]), proposals: await props(["draft", "sent", "opened"]) };
     }
     if (st === "enrolled") return { rentals: await rent((q) => q.eq("status", "confirmed").gte("ends_at", new Date(Date.now() - 14 * 86400_000).toISOString()).order("starts_at").limit(300)) };
-    return { rentals: await rent((q) => q.in("status", ["cancelled", "expired"]).gte("starts_at", new Date(Date.now() - 90 * 86400_000).toISOString()).order("starts_at", { ascending: false }).limit(150)) };
+    return { rentals: await rent((q) => q.in("status", ["cancelled", "expired"]).gte("starts_at", new Date(Date.now() - 90 * 86400_000).toISOString()).order("starts_at", { ascending: false }).limit(150)), leads: await leads(["lost"]), proposals: await props(["expired", "cancelled"], 30) };
   },
 
   // ===== Склад: товары (мерч и оборудование на продажу) =====

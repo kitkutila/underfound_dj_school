@@ -65,6 +65,20 @@ export async function handleBot(req: Request): Promise<Response> {
       return json({ ok: true });
     }
   }
+  // Предложение от менеджера: t.me/<bot>?start=prop_CODE
+  const pm = /^\/start\s+prop_([A-Za-z0-9-]+)/.exec(msg.text ?? "");
+  if (pm && appUrl) {
+    const code = pm[1].toUpperCase();
+    const { data: pr } = await db.from("proposals").select("id,status").eq("code", code).maybeSingle();
+    if (pr) {
+      await tgApi("sendMessage", {
+        chat_id: msg.chat.id, parse_mode: "HTML",
+        text: `🎧 Привет! Для вас подготовили предложение <b>${name}</b>: время, цена и оплата.\n\nОткройте его 👇`,
+        reply_markup: { inline_keyboard: [[{ text: "Открыть предложение", web_app: { url: `${appUrl}${appUrl.includes("?") ? "&" : "?"}proposal=${encodeURIComponent(code)}` } }]] },
+      });
+      return json({ ok: true });
+    }
+  }
   const kb = appUrl ? { inline_keyboard: [[{ text: `Открыть ${name}`, web_app: { url: appUrl } }]] } : undefined;
   const text = (msg.text ?? "").startsWith("/start")
     ? `Привет! Это <b>${name}</b> — школа диджеинга.\n\nЗдесь можно записаться на пробный урок, посмотреть расписание, арендовать студию и оплатить занятия.`

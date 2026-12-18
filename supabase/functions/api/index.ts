@@ -75,6 +75,26 @@ async function createPayment(userId: string, purpose: string, amount: number, re
   const { data, error } = await db.from("payments").insert({ user_id: userId, purpose, amount, ref_id: refId }).select("*").single();
   if (error) throw error; return data;
 }
+const KIND_RU: Record<string, string> = { subscription: "абонемента", trial: "пробного урока", rental: "аренды студии", weekend_lesson: "урока", certificate: "сертификата", other: "покупки" };
+/** Отмена с возвратом: если деньги пришли или чек на проверке — создаём возврат. */
+async function refundForPayment(paymentId: string | null, kind: string, refId: string, amount: number | null, reason: string, by: string) {
+  if (!paymentId) return null;
+  const { data: pay } = await db.from("payments").select("*").eq("id", paymentId).maybeSingle();
+  if (!pay) return null;
+  if (["awaiting_receipt", "rejected"].includes(pay.status)) { await db.from("payments").update({ status: "cancelled" }).eq("id", pay.id); return null; }
+  if (!["approved", "pending"].includes(pay.status)) return null;
+  if (pay.status === "pending") await db.from("payments").update({ status: "cancelled" }).eq("id", pay.id);
+  const sum = amount == null || isNaN(amount) ? pay.amount : Math.max(0, Math.min(amount, pay.amount));
+  const { data: r } = await db.from("refunds").insert({
+    payment_id: pay.id, user_id: pay.user_id, kind, ref_id: refId, amount: sum, reason: reason || null,
+    status: sum > 0 ? "pending" : "not_needed", created_by: by,
+  }).select("*").single();
+  if (sum > 0) {
+    await notifyUser(pay.user_id, `↩️ Отмена ${KIND_RU[kind] ?? "покупки"}${reason ? `: ${esc(reason)}` : ""}.\nОформляем возврат ${sum.toLocaleString("ru-RU")} ₸ — сообщим, когда отправим.`);
+    await notifyStaff(`↩️ Нужен возврат ${sum.toLocaleString("ru-RU")} ₸ (${KIND_RU[kind] ?? "покупка"}). Вкладка «Возвраты».`);
+  }
+  return r;
+}
 async function addRole(userId: string, role: string) {
   const { data: u } = await db.from("users").select("roles").eq("id", userId).single();
   if (u && !u.roles.includes(role)) await db.from("users").update({ roles: [...u.roles, role] }).eq("id", userId);
@@ -201,9 +221,12 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data: r } = await db.from("rentals").select("*").eq("id", p.id).maybeSingle();
     if (!r || (r.renter_id !== user.id && !isStaff(user))) fail("Не найдено", 404);
     if (!["hold", "pending"].includes(r.status) && !isStaff(user)) fail("Подтверждённую бронь отменяет администратор");
-    await db.from("rentals").update({ status: "cancelled" }).eq("id", r.id);
-    if (r.payment_id) await db.from("payments").update({ status: "cancelled" }).eq("id", r.payment_id).in("status", ["awaiting_receipt", "pending"]);
-    return { ok: true };
+    if (!["hold", "pending", "confirmed"].includes(r.status)) fail("Бронь уже отменена");
+    const reason = p.reason || (isStaff(user) ? "Отменено администратором" : "Отменено клиентом");
+    await db.from("rentals").update({ status: "cancelled", cancel_reason: reason, cancelled_at: new Date().toISOString(), cancelled_by: user.id }).eq("id", r.id);
+    const refund = await refundForPayment(r.payment_id, "rental", r.id, isStaff(user) && p.refund_amount !== undefined && p.refund_amount !== "" ? Number(p.refund_amount) : null, reason, user.id);
+    if (r.renter_id !== user.id) await notifyUser(r.renter_id, `❌ Бронь студии ${fmtDateTime(r.starts_at)} отменена${reason ? `: ${esc(reason)}` : ""}.`);
+    return { ok: true, refund };
   },
 
   // ===== Сертификаты =====
@@ -372,6 +395,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       new_leads: await c("leads", (q) => q.eq("status", "new")),
       pending_payments: await c("payments", (q) => q.eq("status", "pending")),
       open_equipment: await c("equipment_requests", (q) => q.neq("status", "done")),
+      refunds: await c("refunds", (q) => q.in("status", ["pending", "sent"])),
       issues: await c("handovers", (q) => q.eq("has_issue", true).gte("created_at", new Date(Date.now() - 7 * 86400_000).toISOString())),
       today_lessons: todayLessons, today_rentals: todayRentals,
     };
@@ -495,13 +519,49 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async subscription_cancel({ user, p }) {
     need(user, "admin", "owner");
-    await db.from("subscriptions").update({ status: "cancelled" }).eq("id", p.id);
+    const { data: sub } = await db.from("subscriptions").select("*").eq("id", p.id).single();
+    if (!["pending_payment", "active"].includes(sub.status)) fail("Абонемент уже закрыт");
+    const reason = p.reason || "Отменено администратором";
+    await db.from("subscriptions").update({ status: "cancelled", cancel_reason: reason, cancelled_at: new Date().toISOString(), cancelled_by: user.id }).eq("id", p.id);
     await db.from("lessons").update({ status: "cancelled" }).eq("subscription_id", p.id).in("status", ["scheduled", "hold"]);
+    const refund = await refundForPayment(sub.payment_id, sub.kind, sub.id, p.refund_amount !== undefined && p.refund_amount !== "" ? Number(p.refund_amount) : null, reason, user.id);
+    if (!refund || refund.status !== "pending") await notifyUser(sub.student_id, `❌ ${sub.kind === "trial" ? "Пробный урок" : "Абонемент"} отменён${reason ? `: ${esc(reason)}` : ""}.`);
+    return { ok: true, refund };
+  },
+  async refunds_list({ user, p }) {
+    need(user, "admin", "owner");
+    let q = db.from("refunds").select("*, user:users!refunds_user_id_fkey(first_name,last_name,username,phone), payment:payments(purpose,amount,created_at)").order("created_at", { ascending: false }).limit(200);
+    q = p.all ? q : q.in("status", ["pending", "sent"]);
+    const { data } = await q; return data;
+  },
+  async refund_mark_sent({ user, p }) {
+    need(user, "admin", "owner");
+    const { data: r } = await db.from("refunds").select("*").eq("id", p.id).single();
+    if (r.status !== "pending") fail("Возврат уже отмечен");
+    await db.from("refunds").update({ status: "sent", sent_by: user.id, sent_at: new Date().toISOString(), note: p.note || null }).eq("id", r.id);
+    await notifyUser(r.user_id, `💸 Мы отправили возврат ${r.amount.toLocaleString("ru-RU")} ₸${p.note ? ` (${esc(p.note)})` : ""}.\nКогда деньги придут, подтвердите получение в приложении: вкладка «Я».`);
+    return { ok: true };
+  },
+  async refund_not_needed({ user, p }) {
+    need(user, "admin", "owner");
+    await db.from("refunds").update({ status: "not_needed", note: p.note || null, sent_by: user.id, sent_at: new Date().toISOString() }).eq("id", p.id).eq("status", "pending");
+    return { ok: true };
+  },
+  async my_refunds({ user }) {
+    const { data } = await db.from("refunds").select("*").eq("user_id", user.id).in("status", ["pending", "sent"]).order("created_at", { ascending: false });
+    return data;
+  },
+  async refund_confirm({ user, p }) {
+    const { data: r } = await db.from("refunds").select("*").eq("id", p.id).maybeSingle();
+    if (!r || r.user_id !== user.id) fail("Не найдено", 404);
+    if (r.status !== "sent") fail("Возврат ещё не отправлен");
+    await db.from("refunds").update({ status: "confirmed", confirmed_at: new Date().toISOString() }).eq("id", r.id);
+    await notifyStaff(`✅ ${esc(uname(user))} подтвердил получение возврата ${r.amount.toLocaleString("ru-RU")} ₸.`);
     return { ok: true };
   },
   async students_list({ user }) {
     need(user, "admin", "owner");
-    const { data } = await db.from("subscriptions").select("*, student:users!subscriptions_student_id_fkey(id,first_name,last_name,username,phone), teacher:teachers(display_name)")
+    const { data } = await db.from("subscriptions").select("*, student:users!subscriptions_student_id_fkey(id,first_name,last_name,username,phone), teacher:teachers(display_name), payment:payments!subscriptions_payment_id_fkey(status,amount)")
       .in("status", ["pending_payment", "active"]).order("created_at", { ascending: false });
     const ids = (data ?? []).map((x: any) => x.id);
     const { data: ls } = ids.length ? await db.from("lessons").select("subscription_id,status").in("subscription_id", ids) : { data: [] };
@@ -566,7 +626,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async rentals_list({ user }) {
     need(user, "admin", "owner");
     const { data } = await db.from("rentals").select("*, renter:users!rentals_renter_id_fkey(first_name,last_name,username,phone), payment:payments!rentals_payment_id_fkey(status)")
-      .gte("starts_at", new Date(Date.now() - 14 * 86400_000).toISOString()).order("starts_at").limit(200);
+      .gte("starts_at", new Date(Date.now() - 14 * 86400_000).toISOString()).in("status", ["hold", "pending", "confirmed"]).order("starts_at").limit(200);
     return data;
   },
   async equipment_list({ user }) {
@@ -622,7 +682,14 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       return { setup: st.name, lessons: n, capacity, pct: capacity ? Math.round(100 * n / capacity) : 0 };
     });
     const payoutTotal = payouts.reduce((a: number, x: any) => a + x.payout, 0);
-    return { month, revenue, school_revenue: school, rental_revenue: revenue.rental ?? 0, total: school + (revenue.rental ?? 0), payouts, payout_total: payoutTotal, load };
+    const { data: refunds } = await db.from("refunds").select("*, user:users!refunds_user_id_fkey(first_name,last_name,username)").gte("created_at", from).lt("created_at", to).order("created_at", { ascending: false });
+    const { data: sentR } = await db.from("refunds").select("amount").in("status", ["sent", "confirmed"]).gte("sent_at", from).lt("sent_at", to);
+    const refundsTotal = (sentR ?? []).reduce((a: number, x: any) => a + x.amount, 0);
+    const { data: cs } = await db.from("subscriptions").select("id,kind,cancel_reason,cancelled_at, student:users!subscriptions_student_id_fkey(first_name,last_name,username)").eq("status", "cancelled").gte("cancelled_at", from).lt("cancelled_at", to);
+    const { data: cr } = await db.from("rentals").select("id,starts_at,cancel_reason,cancelled_at, renter:users!rentals_renter_id_fkey(first_name,last_name,username)").eq("status", "cancelled").gte("cancelled_at", from).lt("cancelled_at", to);
+    const total = school + (revenue.rental ?? 0);
+    return { month, revenue, school_revenue: school, rental_revenue: revenue.rental ?? 0, total, refunds_total: refundsTotal, net_total: total - refundsTotal, payouts, payout_total: payoutTotal, load,
+      refunds, cancellations: [...(cs ?? []).map((x: any) => ({ kind: x.kind, who: x.student, reason: x.cancel_reason, at: x.cancelled_at })), ...(cr ?? []).map((x: any) => ({ kind: "rental", who: x.renter, reason: x.cancel_reason, at: x.cancelled_at }))] };
   },
   async settings_get({ user, s }) {
     need(user, "owner", "admin");

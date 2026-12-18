@@ -370,7 +370,15 @@ async function renderRent() {
   $app.querySelectorAll("[data-hin]").forEach((b) => b.onclick = () => handoverSheet("checkin", { rental_id: b.dataset.hin }));
   $app.querySelectorAll("[data-hout]").forEach((b) => b.onclick = () => handoverSheet("checkout", { rental_id: b.dataset.hout }));
   $app.querySelectorAll("[data-eq]").forEach((b) => b.onclick = equipmentSheet);
-  $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = async () => { await run(() => api("rental_cancel", { id: b.dataset.rc }), "Бронь отменена"); renderRent(); });
+  $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = () => {
+    const r = mine.find((x) => x.id === b.dataset.rc);
+    const paid = r.payment && r.payment.status === "pending";
+    sheet(`<h2>Отменить бронь?</h2><p>${fdt(r.starts_at)}–${ftime(r.ends_at)}</p>${paid ? `<p class="small muted">Чек уже загружен — оформим возврат ${money(r.amount)}, статус будет во вкладке «Я».</p>` : ""}
+      <button class="btn danger" id="y">Отменить бронь</button><button class="btn ghost" id="n">Назад</button>`, (el) => {
+      q(el, "#n").onclick = closeSheet;
+      q(el, "#y").onclick = async () => { await run(() => api("rental_cancel", { id: r.id }), "Бронь отменена"); closeSheet(); renderRent(); };
+    });
+  });
   if (!S.sub.rentDay) { q($app, "#grid").textContent = "Нет дней аренды"; return; }
   const sl = await api("rental_slots", { date: S.sub.rentDay });
   let start = null, hours = sc.min_rental_hours;
@@ -498,7 +506,7 @@ function availabilitySheet(av) {
 }
 
 // ================= АДМИН =================
-const ADMIN_TABS = [["dash", "Сводка"], ["leads", "Заявки"], ["pays", "Чеки"], ["students", "Абонементы"], ["sched", "Расписание"], ["rentals", "Аренда"], ["prices", "Цены"], ["equip", "Оборудование"], ["hand", "Приёмка"], ["certs", "Сертификаты"], ["people", "Команда"], ["owner", "Фаундер"]];
+const ADMIN_TABS = [["dash", "Сводка"], ["leads", "Заявки"], ["pays", "Чеки"], ["refunds", "Возвраты"], ["students", "Абонементы"], ["sched", "Расписание"], ["rentals", "Аренда"], ["prices", "Цены"], ["equip", "Оборудование"], ["hand", "Приёмка"], ["certs", "Сертификаты"], ["people", "Команда"], ["owner", "Фаундер"]];
 async function renderAdmin() {
   const segPos = saveSegs();
   S.sub.admin ||= "dash";
@@ -506,7 +514,7 @@ async function renderAdmin() {
   $app.innerHTML = `<div class="seg">${tabs.map(([id, l]) => `<button data-a="${id}" class="${S.sub.admin === id ? "on" : ""}">${l}</button>`).join("")}</div><div id="adm"><p class="muted">Загрузка…</p></div>`;
   $app.querySelectorAll("[data-a]").forEach((b) => b.onclick = () => { S.sub.admin = b.dataset.a; renderAdmin(); });
   const box = q($app, "#adm");
-  const fn = { dash: aDash, leads: aLeads, pays: aPays, students: aStudents, sched: aSched, rentals: aRentals, equip: aEquip, hand: aHand, certs: aCerts, people: aPeople, owner: aOwner, prices: aPrices }[S.sub.admin];
+  const fn = { dash: aDash, leads: aLeads, pays: aPays, students: aStudents, sched: aSched, rentals: aRentals, equip: aEquip, hand: aHand, certs: aCerts, people: aPeople, owner: aOwner, prices: aPrices, refunds: aRefunds }[S.sub.admin];
   restoreSegs(segPos);
   try { await fn(box); bindLinks(box); } catch (e) { box.innerHTML = `<div class="card">Ошибка: ${esc(e.message)}</div>`; }
   restoreSegs(segPos);
@@ -517,7 +525,8 @@ async function aDash(box) {
     <div class="stat tap" data-go="leads"><span class="muted small">Новые заявки</span><b>${d.new_leads}</b></div>
     <div class="stat tap" data-go="pays"><span class="muted small">Чеки на проверке</span><b>${d.pending_payments}</b></div>
     <div class="stat tap" data-go="equip"><span class="muted small">Оборудование</span><b>${d.open_equipment}</b></div>
-    <div class="stat tap" data-go="hand"><span class="muted small">Замечания за неделю</span><b>${d.issues}</b></div></div>
+    <div class="stat tap" data-go="hand"><span class="muted small">Замечания за неделю</span><b>${d.issues}</b></div>
+    <div class="stat tap" data-go="refunds"><span class="muted small">Возвраты в работе</span><b>${d.refunds}</b></div></div>
     <button class="btn primary" id="new">+ Записать на урок</button>
     <h2>Сегодня</h2>
     ${(d.today_lessons || []).map((l) => `<div class="card"><div class="row between"><b>${ftime(l.starts_at)}</b>${chip(l.status)}</div><p>${esc(uname(l.student))} → ${esc(l.teacher && l.teacher.display_name)}</p><p class="small muted">${l.setup ? esc(l.setup.name) : ""}</p></div>`).join("")}
@@ -609,9 +618,16 @@ async function aStudents(box) {
       <p class="small muted">Прошло: ${s.used} · осталось: ${s.left} · переносов: ${s.transfers_used}${s.expires_on ? ` · до ${fdate(s.expires_on)}` : ""}</p>
       ${ulink(s.student)} <button class="btn sm danger" data-cx="${s.id}" style="float:right">Отменить</button></div>`).join("") || `<p class="muted">Нет активных абонементов</p>`}`;
   q(box, "#new").onclick = () => enrollSheet({});
-  box.querySelectorAll("[data-cx]").forEach((b) => b.onclick = () => sheet(`<h2>Отменить абонемент?</h2><p>Все будущие уроки будут отменены.</p><button class="btn danger" id="y">Отменить абонемент</button>`, (el) => {
-    q(el, "#y").onclick = async () => { await run(() => api("subscription_cancel", { id: b.dataset.cx }), "Отменено"); closeSheet(); renderAdmin(); };
-  }));
+  box.querySelectorAll("[data-cx]").forEach((b) => {
+    const s = list.find((x) => x.id === b.dataset.cx);
+    b.onclick = () => cancelSheet({
+      title: s.kind === "trial" ? "Отменить пробный урок" : "Отменить абонемент",
+      text: "Будущие уроки будут отменены.", payment: s.payment,
+      suggest: s.payment ? Math.round(s.payment.amount * s.left / Math.max(1, s.lessons_total)) : 0,
+      hint: s.kind === "trial" ? "" : `Неиспользовано уроков: ${s.left} из ${s.lessons_total}.`,
+      go: (reason, refund_amount) => api("subscription_cancel", { id: s.id, reason, refund_amount }),
+    });
+  });
 }
 async function aSched(box) {
   S.sub.week ||= (() => { const t = localDate(); const w = wd(t); return addDays(t, w === 0 ? -6 : 1 - w); })();
@@ -635,8 +651,15 @@ async function aRentals(box) {
   const list = await api("rentals_list");
   box.innerHTML = list.map((r) => `<div class="card"><div class="row between"><b>${fdt(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div>
     <p>${esc(uname(r.renter))}${ulink(r.renter)} · ${money(r.amount)} · оплата: ${chip(r.payment ? r.payment.status : "—")}</p>${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ""}
-    ${["hold", "pending", "confirmed"].includes(r.status) ? `<button class="btn sm danger" data-x="${r.id}">Отменить</button>` : ""}</div>`).join("") || `<p class="muted">Броней нет</p>`;
-  box.querySelectorAll("[data-x]").forEach((b) => b.onclick = async () => { await run(() => api("rental_cancel", { id: b.dataset.x }), "Отменено"); renderAdmin(); });
+    <button class="btn sm danger" data-x="${r.id}">Отменить</button></div>`).join("") || `<p class="muted">Броней нет</p>`;
+  box.querySelectorAll("[data-x]").forEach((b) => {
+    const r = list.find((x) => x.id === b.dataset.x);
+    b.onclick = () => cancelSheet({
+      title: "Отменить бронь студии", text: `${fdt(r.starts_at)}–${ftime(r.ends_at)}, ${esc(uname(r.renter))}`,
+      payment: r.payment ? { ...r.payment, amount: r.amount } : null, suggest: r.amount,
+      go: (reason, refund_amount) => api("rental_cancel", { id: r.id, reason, refund_amount }),
+    });
+  });
 }
 async function aEquip(box) {
   const list = await api("equipment_list");
@@ -717,6 +740,43 @@ async function aPeople(box) {
   }
 }
 
+// ================= ОТМЕНЫ И ВОЗВРАТЫ =================
+function cancelSheet({ title, text, payment, suggest, hint, go }) {
+  const paid = payment && ["approved", "pending"].includes(payment.status);
+  sheet(`<h2>${title}</h2><p class="muted">${text || ""}</p>
+    <label>Причина (увидит клиент)</label><input id="rs" placeholder="Например: по просьбе клиента">
+    ${paid ? `<div class="card" style="background:var(--card2)"><p>Оплачено: <b>${money(payment.amount)}</b>${payment.status === "pending" ? " (чек на проверке)" : ""}</p>${hint ? `<p class="small muted">${hint}</p>` : ""}
+      <label>Сумма возврата, ₸ (0 — без возврата)</label><input id="ra" type="number" min="0" max="${payment.amount}" value="${suggest}"></div>`
+      : `<p class="small muted">Оплаты не было — возврат не нужен.</p>`}
+    <button class="btn danger" id="go">Отменить</button><button class="btn ghost" id="no">Назад</button>`, (el) => {
+    q(el, "#no").onclick = closeSheet;
+    q(el, "#go").onclick = async () => {
+      const r = await run(() => go(val(el, "#rs"), paid ? val(el, "#ra") : 0), "Отменено");
+      closeSheet();
+      if (r && r.refund && r.refund.status === "pending") { toast("Возврат добавлен во вкладку «Возвраты»"); S.sub.admin = "refunds"; }
+      renderAdmin();
+    };
+  });
+}
+const REFUND_ST = { pending: ["нужно вернуть", "warn"], sent: ["ждём подтверждения", "acc"], confirmed: ["получен клиентом", "ok"], not_needed: ["без возврата", ""] };
+const rchip = (s) => { const [t, c] = REFUND_ST[s] || [s, ""]; return `<span class="chip ${c}">${t}</span>`; };
+const KIND = { subscription: "Абонемент", trial: "Пробный урок", rental: "Аренда студии", weekend_lesson: "Урок Пт–Вс", certificate: "Сертификат", other: "Покупка" };
+async function aRefunds(box) {
+  const list = await api("refunds_list");
+  box.innerHTML = `<p class="small muted">Здесь отмены, по которым нужно вернуть деньги. Запись исчезает, когда клиент подтвердит получение возврата. Все отмены остаются в отчёте фаундера.</p>`
+    + list.map((r) => `<div class="card"><div class="row between"><b>${KIND[r.kind]} · ${money(r.amount)}</b>${rchip(r.status)}</div>
+      <p>${esc(uname(r.user))}${ulink(r.user)}${r.user && r.user.phone ? " · " + esc(r.user.phone) : ""}</p>
+      ${r.reason ? `<p class="small muted">Причина: ${esc(r.reason)}</p>` : ""}<p class="small muted">Отменено ${fdt(r.created_at)}${r.sent_at ? ` · отправлено ${fdt(r.sent_at)}` : ""}</p>
+      ${r.status === "pending" ? `<div class="row wrap"><button class="btn sm primary" data-sent="${r.id}">Возврат сделан</button><button class="btn sm ghost" data-nn="${r.id}">Возврат не нужен</button></div>` : ""}
+      ${r.status === "sent" ? `<p class="small">Клиент должен подтвердить получение в приложении.</p>` : ""}</div>`).join("") || `<p class="muted">Нет возвратов в работе</p>`;
+  box.querySelectorAll("[data-sent]").forEach((b) => b.onclick = () => sheet(`<h2>Возврат сделан</h2><label>Комментарий для клиента (необязательно)</label><input id="n" placeholder="Например: Kaspi перевод на +7…"><button class="btn primary" id="go">Отметить и уведомить клиента</button>`, (el) => {
+    q(el, "#go").onclick = async () => { await run(() => api("refund_mark_sent", { id: b.dataset.sent, note: val(el, "#n") }), "Клиент получил уведомление"); closeSheet(); renderAdmin(); };
+  }));
+  box.querySelectorAll("[data-nn]").forEach((b) => b.onclick = () => sheet(`<h2>Возврат не нужен?</h2><p class="muted">Например, деньги так и не поступили.</p><label>Комментарий</label><input id="n"><button class="btn danger" id="go">Закрыть без возврата</button>`, (el) => {
+    q(el, "#go").onclick = async () => { await run(() => api("refund_not_needed", { id: b.dataset.nn, note: val(el, "#n") }), "Закрыто"); closeSheet(); renderAdmin(); };
+  }));
+}
+
 // ================= ЦЕНЫ (администратор) =================
 const PRICE_FIELDS = [["lesson", "Урок (база для пробного и доплат)"], ["subscription", "Абонемент 8 уроков"], ["trial_pct", "Пробный, % от урока"], ["transfer_fee_pct", "Доплата за 2-й перенос, %"], ["rental_hour", "Аренда, час"], ["weekend_lesson", "Урок в Пт–Вс"]];
 async function aPrices(box) {
@@ -740,7 +800,10 @@ async function aOwner(box) {
   const monthName = new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
   box.innerHTML = `<div class="row between"><button class="btn sm ghost" id="pm">←</button><b>${monthName}</b><button class="btn sm ghost" id="nm">→</button></div>
     <div class="grid2" style="margin-top:10px"><div class="stat"><span class="small muted">Выручка всего</span><b>${money(d.total)}</b></div><div class="stat"><span class="small muted">Выплаты преподам</span><b>${money(d.payout_total)}</b></div>
-    <div class="stat"><span class="small muted">Школа</span><b>${money(d.school_revenue)}</b></div><div class="stat"><span class="small muted">Аренда</span><b>${money(d.rental_revenue)}</b></div></div>
+    <div class="stat"><span class="small muted">Школа</span><b>${money(d.school_revenue)}</b></div><div class="stat"><span class="small muted">Аренда</span><b>${money(d.rental_revenue)}</b></div>
+    <div class="stat"><span class="small muted">Возвраты</span><b>−${money(d.refunds_total)}</b></div><div class="stat"><span class="small muted">Итого чистыми</span><b>${money(d.net_total)}</b></div></div>
+    <h2>Отмены и возвраты</h2><div class="card">${(d.cancellations || []).map((c) => `<div class="list-item"><div class="row between"><span>${KIND[c.kind] || c.kind} · ${esc(uname(c.who))}</span><span class="small muted">${fdt(c.at)}</span></div>${c.reason ? `<p class="small muted">${esc(c.reason)}</p>` : ""}</div>`).join("") || `<p class="muted">Отмен не было</p>`}
+      ${(d.refunds || []).length ? `<h3 style="margin-top:12px">Возвраты</h3>` + d.refunds.map((r) => `<div class="list-item row between"><span>${KIND[r.kind]} · ${esc(uname(r.user))} · ${money(r.amount)}</span>${rchip(r.status)}</div>`).join("") : ""}</div>
     <h2>Выплаты</h2><div class="card">${d.payouts.map((p) => `<div class="row between list-item"><span>${esc(p.teacher)} · ${p.lessons} ур. × ${money(p.rate)}</span><b>${money(p.payout)}</b></div>`).join("") || `<p class="muted">Нет преподавателей</p>`}</div>
     <h2>Загрузка сетапов</h2><div class="card">${d.load.map((l) => `<div class="list-item"><div class="row between"><span>${esc(l.setup)}</span><span>${l.lessons}/${l.capacity} · ${l.pct}%</span></div><div class="bar"><i style="width:${Math.min(100, l.pct)}%"></i></div></div>`).join("") || `<p class="muted">Добавьте сетапы</p>`}</div>
     <h2>Настройки</h2>
@@ -772,9 +835,12 @@ async function aOwner(box) {
 
 // ================= Я =================
 async function renderMe() {
-  const [pays, certs] = await Promise.all([api("my_payments"), api("my_certificates")]);
+  const [pays, certs, refunds] = await Promise.all([api("my_payments"), api("my_certificates"), api("my_refunds")]);
   $app.innerHTML = `<h1>${esc(uname(S.me))}</h1>
     <div class="row wrap">${myRoles().map((r) => `<span class="chip ${r === S.role ? "acc" : ""}">${ROLE_NAME[r]}</span>`).join("")}</div>
+    ${refunds.map((r) => `<div class="card" style="border-color:#3d4d10"><div class="row between"><b>Возврат ${money(r.amount)}</b>${rchip(r.status)}</div>
+      ${r.reason ? `<p class="small muted">${esc(r.reason)}</p>` : ""}${r.note ? `<p class="small">${esc(r.note)}</p>` : ""}
+      ${r.status === "sent" ? `<p>Мы отправили деньги. Получили?</p><button class="btn primary" data-rc="${r.id}">Да, возврат получил</button>` : `<p class="small muted">Оформляем возврат — сообщим, когда отправим.</p>`}</div>`).join("")}
     ${myRoles().length > 1 ? `<button class="btn ghost" id="sw">Сменить роль · сейчас ${ROLE_NAME[S.role]}</button>` : ""}
     <label>Телефон</label><div class="row"><input id="ph" type="tel" value="${esc(S.me.phone || "")}" placeholder="+7…"><button class="btn sm" id="sv">OK</button></div>
     <h2>История покупок</h2>${pays.map((p) => `<div class="card"><div class="row between"><span>${PURPOSE[p.purpose]}</span>${chip(p.status)}</div>
@@ -784,6 +850,7 @@ async function renderMe() {
   bindPay($app);
   q($app, "#sv").onclick = async () => { await run(() => api("profile_update", { phone: val($app, "#ph") }), "Сохранено"); S.me.phone = val($app, "#ph"); };
   const sw = q($app, "#sw"); if (sw) sw.onclick = rolePicker;
+  $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = async () => { await run(() => api("refund_confirm", { id: b.dataset.rc }), "Спасибо! Возврат закрыт"); renderMe(); });
   q($app, "#offer").onclick = () => sheet(`<h2>Оферта</h2><div class="pre small">${esc(S.settings.offer.text)}</div>`);
 }
 

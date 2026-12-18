@@ -155,13 +155,13 @@ function decodeB64(b64: string): Uint8Array {
 }
 async function uploadFile(path: string, b64: string, mime: string) {
   const bytes = decodeB64(b64);
-  const { error } = await db.storage.from("files").upload(path, bytes, { contentType: mime || "application/octet-stream", upsert: true });
+  const { error } = await db.storage.from("school-files").upload(path, bytes, { contentType: mime || "application/octet-stream", upsert: true });
   if (error) throw error;
   return bytes;
 }
 async function signed(path: string | null) {
   if (!path) return null;
-  const { data } = await db.storage.from("files").createSignedUrl(path, 3600);
+  const { data } = await db.storage.from("school-files").createSignedUrl(path, 3600);
   return data?.signedUrl ?? null;
 }
 const extOf = (mime: string) => mime?.includes("pdf") ? "pdf" : mime?.includes("png") ? "png" : "jpg";

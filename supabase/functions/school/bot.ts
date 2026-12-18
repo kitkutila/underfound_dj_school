@@ -12,9 +12,9 @@ export async function handleBot(req: Request): Promise<Response> {
   const s = await getSettings();
   const appUrl: string | undefined = s.internal?.app_url;
 
-  // Один раз открыть в браузере: .../functions/v1/api/bot?setup=1
+  // Один раз открыть в браузере: .../functions/v1/school/bot?setup=1
   if (req.method === "GET" && url.searchParams.get("setup")) {
-    const hookUrl = `${Deno.env.get("SUPABASE_URL")}/functions/v1/api/bot`;
+    const hookUrl = `${Deno.env.get("SUPABASE_URL")}/functions/v1/school/bot`;
     const r1 = await tgApi("setWebhook", { url: hookUrl, secret_token: await webhookSecret(), allowed_updates: ["message"] });
     const r2 = appUrl ? await tgApi("setChatMenuButton", { menu_button: { type: "web_app", text: "UNDERFOUND", web_app: { url: appUrl } } }) : null;
     const r3 = await tgApi("setMyCommands", { commands: [{ command: "start", description: "Открыть школу UNDERFOUND" }] });

@@ -1,5 +1,5 @@
 /* UNDERFOUND — Telegram Mini App школы диджеинга */
-const API = "https://wuzbafxpjpnjbjlsjmhf.supabase.co/functions/v1/api";
+const API = "https://tnqforeahuidxgbuexfs.supabase.co/functions/v1/school";
 const tg = window.Telegram && window.Telegram.WebApp;
 const S = { me: null, teacher: null, settings: null, info: null, tab: "home", sub: {} };
 const $app = document.getElementById("app");

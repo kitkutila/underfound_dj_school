@@ -268,8 +268,8 @@ async function renderHome() {
     ${links.length ? `<div class="icons">${links.map(([k, t, u, m]) => `<a href="#" class="ico ${m ? "mgr" : ""}" data-open="${esc(u)}" aria-label="${esc(t)}" title="${esc(t)}">${svg(ICON[k])}</a>`).join("")}</div>` : ""}
     ${s.school.address ? `<p class="small muted">${esc(s.school.address)}</p>` : ""}`;
   bindPay($app); bindBanner($app);
-  q($app, "#trial").onclick = () => leadForm("trial");
-  q($app, "#sub").onclick = () => leadForm("course", "Абонемент");
+  q($app, "#trial").onclick = () => managerSheet("пробный урок");
+  q($app, "#sub").onclick = subscriptionSheet;
   q($app, "#weekend").onclick = indivRequestSheet;
   q($app, "#rent").onclick = () => { S.sub.rentBack = "home"; S.tab = "rent"; render(); window.scrollTo(0, 0); };
   q($app, "#certbuy").onclick = certBuy;
@@ -428,7 +428,7 @@ async function renderCourse(box) {
       ${l.status === "scheduled" ? `<div class="row"><button class="btn sm ghost" data-move="${l.id}">Перенести</button><button class="btn sm danger" data-cancel="${l.id}">Отменить</button></div>` : ""}</div>`;
   };
   let html = "";
-  if (!subs.length) html += `<div class="card"><p>Пока нет абонемента.</p><button class="btn primary" id="toTrial">Записаться на пробный</button><button class="btn ghost" id="toCourseMgr">Записаться на курс через менеджера</button></div>`;
+  if (!subs.length) html += `<div class="card"><p>Пока нет абонемента.</p><button class="btn primary" id="toTrial">Записаться на пробный</button><button class="btn ghost" id="toCourseMgr">Записаться на абонемент</button></div>`;
   for (const s of subs) {
     const mine = lessons.filter((l) => l.subscription_id === s.id);
     const done = mine.filter((l) => l.status === "done").length;
@@ -443,8 +443,8 @@ async function renderCourse(box) {
   html += pastLessonsHtml(lessons.filter((l) => !lessonUpcoming(l) && !["moved", "cancelled"].includes(l.status)).reverse(), "Прошедшие уроки");
   box.innerHTML = html;
   bindPay(box);
-  const tt = q(box, "#toTrial"); if (tt) tt.onclick = () => leadForm("trial");
-  const cm = q(box, "#toCourseMgr"); if (cm) cm.onclick = () => leadForm("course");
+  const tt = q(box, "#toTrial"); if (tt) tt.onclick = () => managerSheet("пробный урок");
+  const cm = q(box, "#toCourseMgr"); if (cm) cm.onclick = subscriptionSheet;
   box.querySelectorAll("[data-move]").forEach((b) => b.onclick = () => transferSheet(b.dataset.move));
   box.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = () => {
     sheet(`<h2>Отменить урок?</h2><p>Отменённый урок <b>сгорает</b> и не возвращается. Если хотите сохранить урок — лучше перенесите его.</p>
@@ -476,7 +476,7 @@ async function renderIndivs(box) {
     + `<button class="btn primary" id="toExtra">Записаться на индив</button><button class="btn ghost" id="toIMgr">Записаться через менеджера</button>` + pastLessonsHtml(past, "Прошедшие индивы");
   bindPay(box);
   q(box, "#toExtra").onclick = indivRequestSheet;
-  q(box, "#toIMgr").onclick = () => leadForm("weekend_lesson");
+  q(box, "#toIMgr").onclick = () => managerSheet("урок в выходной");
   box.querySelectorAll("[data-rqx]").forEach((b) => b.onclick = () => sheet(`<h2>Отменить заявку?</h2><p>Преподаватели перестанут её видеть.</p><button class="btn danger" id="y">Отменить заявку</button><button class="btn ghost" id="n">Назад</button>`, (el) => {
     q(el, "#n").onclick = closeSheet;
     q(el, "#y").onclick = async () => { await run(() => api("indiv_request_cancel", { id: b.dataset.rqx }), "Заявка отменена"); closeSheet(); renderSchedule(); };
@@ -666,7 +666,7 @@ async function renderRentTab(box) {
     + (past.length ? `<details class="card"><summary>Прошедшие аренды (${past.length})</summary>${past.map(rentalCardHtml).join("")}</details>` : "");
   bindRentals(box, mine, renderSchedule);
   q(box, "#toRent").onclick = () => { S.sub.rentBack = "sched"; S.tab = "rent"; render(); window.scrollTo(0, 0); };
-  q(box, "#rmgr").onclick = () => leadForm("rental");
+  q(box, "#rmgr").onclick = () => managerSheet("аренда студии");
   // кнопки «Проблема» / «Закончить аренду» появляются за N минут до начала — обновим экран в этот момент
   clearTimeout(S.sub.rentTimer);
   const early = ((S.settings.policy || {}).problem_minutes_before ?? 5) * 60e3;
@@ -718,7 +718,7 @@ async function renderRent() {
   restoreSegs(segPos);
   const bk = q($app, "#back"); if (bk) bk.onclick = () => { S.tab = S.role === "guest" ? "home" : S.sub.rentBack === "sched" ? "sched" : "shop"; S.sub.rentBack = null; render(); window.scrollTo(0, 0); };
   bindRentals($app, mine, renderRent);
-  q($app, "#rmgr").onclick = () => leadForm("rental");
+  q($app, "#rmgr").onclick = () => managerSheet("аренда студии");
   if (!S.sub.rentDay) { q($app, "#grid").textContent = "Нет дней аренды"; return; }
   if (!S.sub.rentSetup) { q($app, "#grid").textContent = ""; return; }
   const sl = await api("rental_slots", { date: S.sub.rentDay, setup_id: S.sub.rentSetup });

@@ -62,7 +62,7 @@ async function indivRequestSheet() {
       q(el, "#go").disabled = !st.slots.length;
     };
     drawT(); drawP(); drawD(); drawH(); drawSel();
-    q(el, "#mgr").onclick = () => leadForm("weekend_lesson");
+    q(el, "#mgr").onclick = () => managerSheet("урок в выходной");
     q(el, "#go").onclick = async () => {
       const r = await run(() => api("indiv_request", { teacher_id: st.teacher || undefined, topic_id: st.topic || undefined, slots: st.slots }));
       S.sub.schedTab = "indiv";

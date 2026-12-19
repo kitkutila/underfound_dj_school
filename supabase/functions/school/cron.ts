@@ -35,6 +35,15 @@ export async function handleCron(req: Request): Promise<Response> {
       await notifyUser(l.teacher_id, `ℹ️ Индив ${fmtDateTime(l.starts_at)} снят: резидент не оплатил вовремя. Время снова свободно.`);
     }
   }
+  // абонементы, записанные самостоятельно и не оплаченные вовремя: снимаем бронь целиком
+  const subIds = [...new Set((lh ?? []).filter((l: any) => l.subscription_id && !l.moved_from).map((l: any) => l.subscription_id as string))];
+  for (const id of subIds) {
+    const { data: sub } = await db.from("subscriptions").select("*").eq("id", id).maybeSingle();
+    if (!sub || sub.status !== "pending_payment") continue;
+    await db.from("subscriptions").update({ status: "cancelled", cancel_reason: "Не оплачено вовремя", cancelled_at: new Date().toISOString() }).eq("id", id);
+    await db.from("payments").update({ status: "cancelled" }).eq("ref_id", id).eq("status", "awaiting_receipt");
+    await notifyUser(sub.student_id, `⌛️ Бронь абонемента снята: чек не был загружен вовремя. Запишитесь снова в приложении.`);
+  }
   log.lesson_holds_expired = lh?.length ?? 0;
 
   // 3. Напоминания об уроках за 24 ч и за 2 ч

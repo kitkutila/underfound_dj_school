@@ -9,15 +9,18 @@ async function aStock(box, sid) {
   if (sid === "gear") return stockGear(box);
   return stockProducts(box, sid === "sale" ? "shop" : "merch");
 }
+const SETUP_KIND_LBL = { controller: "Контроллер", cdj: "Сидюки", turntable: "Вертаки" };
+const LEVEL_LBL = { zero: "С нуля", continue: "Продолжающий", scratch: "Освоить скрэтчинг", turntables: "Освоить вертаки", cdj: "Освоить сидюки" };
 function setupForm(x) {
   sheet(`<h2>${x ? "Сетап" : "Новый сетап"}</h2>
     <label>Название</label><input id="n" value="${esc(x ? x.name : "")}" placeholder="Pioneer CDJ-3000 + DJM-900">
     <label>Описание</label><input id="d" value="${esc(x ? x.description || "" : "")}">
+    <label>Тип сетапа (для самостоятельной записи)</label><select id="k"><option value="">Не указан</option>${Object.entries(SETUP_KIND_LBL).map(([k, l]) => `<option value="${k}" ${x && x.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="check"><input type="checkbox" id="a" ${!x || x.active ? "checked" : ""}> Активен</label>
     <button class="btn primary" id="go">Сохранить</button>`, (el) => {
     q(el, "#go").onclick = async () => {
       if (!val(el, "#n")) return toast("Укажите название", true);
-      await run(() => api("setup_upsert", { id: x && x.id, name: val(el, "#n"), description: val(el, "#d"), active: q(el, "#a").checked }), "Сохранено");
+      await run(() => api("setup_upsert", { id: x && x.id, name: val(el, "#n"), description: val(el, "#d"), kind: val(el, "#k"), active: q(el, "#a").checked }), "Сохранено");
       S.info = await api("info"); closeSheet(); renderAdmin();
     };
   });
@@ -40,7 +43,7 @@ async function stockGear(box) {
   const openReq = reqs.filter((r) => r.status !== "done").length, issues = hands.filter((h) => h.has_issue).length;
   box.innerHTML = `<p class="small muted">Всё, что нужно для уроков и аренды: сетапы, допы для арендаторов, поломки и сдача кабинета.</p>
     <details class="card" data-k="g-setups" ${isOpen("g-setups", true) ? "open" : ""}><summary>Сетапы (${setups.length})</summary>
-      ${setups.map((s) => `<div class="list-item row between"><span>${esc(s.name)}${s.description ? `<br><span class="small muted">${esc(s.description)}</span>` : ""}${s.active ? "" : ' <span class="chip">скрыт</span>'}</span><button class="btn sm ghost" data-se="${s.id}">Изменить</button></div>`).join("") || `<p class="small muted">Сетапов пока нет.</p>`}
+      ${setups.map((s) => `<div class="list-item row between"><span>${esc(s.name)}${s.kind ? ` <span class="chip">${SETUP_KIND_LBL[s.kind] || ""}</span>` : ""}${s.description ? `<br><span class="small muted">${esc(s.description)}</span>` : ""}${s.active ? "" : ' <span class="chip">скрыт</span>'}</span><button class="btn sm ghost" data-se="${s.id}">Изменить</button></div>`).join("") || `<p class="small muted">Сетапов пока нет.</p>`}
       <button class="btn sm" id="seAdd" style="margin-top:8px">+ Добавить сетап</button></details>
     <details class="card" data-k="g-extras" ${isOpen("g-extras") ? "open" : ""}><summary>Доп. оборудование для аренды (${extras.length})</summary>
       ${extras.map((x) => `<div class="list-item row between"><span>${esc(x.name)} · ${money(x.price)}${x.price_type === "per_hour" ? "/ч" : " за аренду"}${x.active ? "" : ' <span class="chip">скрыто</span>'}</span><button class="btn sm ghost" data-exe="${x.id}">Изменить</button></div>`).join("") || `<p class="small muted">Пока ничего — арендатор этот блок не видит.</p>`}
@@ -124,6 +127,8 @@ async function teamTeachers(box) {
       <label>Темы индивов</label>${(cat.topics || []).map((tp) => `<label class="check"><input type="checkbox" data-tp="${tp.id}" ${(t.topic_ids || []).includes(tp.id) ? "checked" : ""}> <span>${esc(tp.name)}</span></label>`).join("") || `<p class="small muted">Темы добавляются в Настройках.</p>`}
       <p class="small muted">Заявки на индивы приходят только по отмеченным темам и только в окна преподавателя в Пт–Вс (их он задаёт в своём кабинете). «Индивов» — сколько он провёл или получил за 30 дней: по нему распределяем новые заявки поровну.</p>
       <p class="small muted" style="margin-top:10px">Сетап: <b>${esc((setups.find((s) => s.id === t.setup_id) || {}).name || "не выбран")}</b> — выбирает преподаватель в своём кабинете.</p>
+      <label>Уровни, которые ведёт (для самостоятельной записи на абонемент)</label>${Object.entries(LEVEL_LBL).map(([k, l]) => `<label class="check"><input type="checkbox" data-lv="${k}" ${(t.levels || []).includes(k) ? "checked" : ""}> <span>${l}</span></label>`).join("")}
+      <p class="small muted">Окна Пн–Чт задаёт преподаватель в своём кабинете. Без окон, сетапа и уровней он в самозаписи не появится (уровни пустые — только при выборе «Любой»).</p>
       <label class="check"><input type="checkbox" data-f="active" ${t.active ? "checked" : ""}> Показывать и записывать</label>
       <button class="btn sm primary" data-save>Сохранить</button></div></details>`).join("") || empty("Преподавателей пока нет.")}`;
   bindOpen(box);
@@ -133,6 +138,7 @@ async function teamTeachers(box) {
   box.querySelectorAll("[data-t]").forEach((c) => q(c, "[data-save]").onclick = async () => {
     const p = { user_id: c.dataset.t };
     c.querySelectorAll("[data-f]").forEach((i) => p[i.dataset.f] = i.type === "checkbox" ? i.checked : i.value);
+    p.levels = [...c.querySelectorAll("[data-lv]")].filter((x) => x.checked).map((x) => x.dataset.lv);
     await run(() => api("teacher_upsert", p), "Сохранено");
     if ((cat.topics || []).length) await run(() => api("teacher_topics_set", { teacher_id: c.dataset.t, topic_ids: [...c.querySelectorAll("[data-tp]")].filter((x) => x.checked).map((x) => x.dataset.tp) }));
     renderAdmin();

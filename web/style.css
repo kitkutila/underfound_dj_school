@@ -93,3 +93,7 @@ details.card > summary::after { content: " ▾"; color: var(--muted); } details.
 .pen { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 8px; width: 30px; height: 26px; display: inline-grid; place-items: center; cursor: pointer; padding: 0; }
 .pen:active { color: var(--accent); border-color: var(--accent); }
 .contacts label:first-child { margin-top: 0; } .mail { overflow-wrap: anywhere; }
+
+.opts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 6px; }
+.opts button { border: 1px solid var(--line); background: var(--card); color: var(--muted); border-radius: 999px; padding: 7px 13px; font: 600 13px Inter; cursor: pointer; }
+.opts button.on { background: var(--text); color: var(--bg); border-color: var(--text); }

@@ -11,6 +11,7 @@ import { profileActions } from "./profile.ts";
 import { publicActions, sessionUser } from "./auth.ts";
 import { indivCfg, makeIndiv } from "./indiv.ts";
 import { makeProposals } from "./proposals.ts";
+import { LEVELS, makeSelfSub, SETUP_KINDS } from "./selfsub.ts";
 import { makeServe } from "./serve.ts";
 
 type U = { id: string; tg_id: number | null; roles: string[]; first_name: string | null; last_name: string | null; username: string | null; offer_version: number | null; phone: string | null };
@@ -291,6 +292,8 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await db.from("payments").update({ receipt_path: path, receipt_hash: hash, status: "pending", reject_reason: null }).eq("id", pay.id);
     if (pay.purpose === "rental") await db.from("rentals").update({ status: "pending", hold_expires_at: null }).eq("id", pay.ref_id).in("status", ["hold"]);
     if (pay.purpose === "transfer_fee" || pay.purpose === "weekend_lesson") await db.from("lessons").update({ hold_expires_at: null }).eq("id", pay.ref_id).eq("status", "hold");
+    // абонемент, записанный самостоятельно: после загрузки чека бронь больше не истекает
+    if (pay.purpose === "subscription" || pay.purpose === "trial") await db.from("lessons").update({ hold_expires_at: null }).eq("subscription_id", pay.ref_id).eq("status", "hold");
     const purposeRu: Record<string, string> = { trial: "пробный", subscription: "абонемент", transfer_fee: "доплата за перенос", rental: "аренда", certificate: "сертификат", weekend_lesson: "урок Пт–Вс" };
     await notifyStaff(`🧾 Новый чек на проверку: <b>${purposeRu[pay.purpose]}</b>, ${pay.amount.toLocaleString("ru-RU")} ₸\nОт: ${esc(uname(user))}${dup && dup.length ? "\n⚠️ Такой же файл чека уже присылали раньше!" : ""}`);
     return { ok: true, duplicate: !!(dup && dup.length) };
@@ -823,6 +826,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     need(user, "admin", "owner");
     const patch: Record<string, unknown> = { user_id: p.user_id };
     for (const k of ["display_name", "bio", "style", "mix_links", "active"]) if (p[k] !== undefined) patch[k] = p[k] === "" ? null : p[k];
+    if (Array.isArray(p.levels)) patch.levels = p.levels.filter((k: string) => k in LEVELS);
     if (p.pay_pct !== undefined) {
       if (!has(user, "owner")) fail("Процент меняет фаундер", 403);
       const pct = Number(p.pay_pct); if (!(pct >= 0 && pct <= 100)) fail("Процент — от 0 до 100");
@@ -836,8 +840,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async setup_upsert({ user, p }) {
     need(user, "admin", "owner");
-    if (p.id) await db.from("setups").update({ name: p.name, description: p.description, active: p.active ?? true }).eq("id", p.id);
-    else await db.from("setups").insert({ name: p.name, description: p.description });
+    const kind = p.kind && p.kind in SETUP_KINDS ? p.kind : null;
+    if (p.id) await db.from("setups").update({ name: p.name, description: p.description, active: p.active ?? true, kind }).eq("id", p.id);
+    else await db.from("setups").insert({ name: p.name, description: p.description, kind });
     return { ok: true };
   },
   async free_slots({ user, s, p }) {
@@ -1000,6 +1005,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (pay.purpose === "subscription" || pay.purpose === "trial") {
       const { data: sub } = await db.from("subscriptions").select("*").eq("id", pay.ref_id).single();
       await db.from("subscriptions").update({ status: "active", expires_on: addDays(sub.starts_on, s.schedule.subscription_days) }).eq("id", sub.id);
+      await db.from("lessons").update({ status: "scheduled", hold_expires_at: null }).eq("subscription_id", sub.id).eq("status", "hold");
       msg += pay.purpose === "trial" ? " Ждём вас на пробном уроке!" : ` Абонемент активен до ${addDays(sub.starts_on, s.schedule.subscription_days).split("-").reverse().join(".")}.`;
     } else if (pay.purpose === "transfer_fee" || pay.purpose === "weekend_lesson") {
       await db.from("lessons").update({ status: "scheduled", hold_expires_at: null }).eq("id", pay.ref_id);
@@ -1101,7 +1107,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
 
 Object.assign(actions, finActions, peopleActions, profileActions);
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions };
-Object.assign(actions, makeIndiv(H), makeProposals(H));
+Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H));
 
 async function maybeFinishSub(subId: string) {
   const { data: ls } = await db.from("lessons").select("status").eq("subscription_id", subId);

@@ -42,7 +42,7 @@ export async function handleCron(req: Request): Promise<Response> {
     if (!sub || sub.status !== "pending_payment") continue;
     await db.from("subscriptions").update({ status: "cancelled", cancel_reason: "Не оплачено вовремя", cancelled_at: new Date().toISOString() }).eq("id", id);
     await db.from("payments").update({ status: "cancelled" }).eq("ref_id", id).eq("status", "awaiting_receipt");
-    await notifyUser(sub.student_id, `⌛️ Бронь абонемента снята: чек не был загружен вовремя. Запишитесь снова в приложении.`);
+    await notifyUser(sub.student_id, `⌛️ Бронь снята: чек не был загружен вовремя. Запишитесь снова в приложении.`);
   }
   log.lesson_holds_expired = lh?.length ?? 0;
 

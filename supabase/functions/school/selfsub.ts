@@ -14,7 +14,7 @@ type Combo = { teacher_id: string; teacher: string; setup_id: string; setup: str
 type Sel = { days: string | null; hour: number | null; teacher: string | null; level: string | null; setup: string | null };
 
 /** Все реально возможные варианты: преподаватель × пара дней × час, где свободны 8 уроков подряд (самая ранняя дата старта) */
-async function buildCombos(s: any, H: any): Promise<Combo[]> {
+async function buildCombos(s: any, H: any, count = LESSONS): Promise<Combo[]> {
   const [{ data: ts }, { data: av }, { data: su }] = await Promise.all([
     db.from("teachers").select("user_id,display_name,setup_id,levels").eq("active", true),
     db.from("teacher_availability").select("*"),
@@ -37,8 +37,8 @@ async function buildCombos(s: any, H: any): Promise<Combo[]> {
       for (let i = 0; i <= SEARCH_DAYS; i++) {
         const d = addDays(today, i);
         if (!PAIR_DAYS[pair].includes(weekdayOf(d)) || localToUtc(d, h).getTime() < earliest) continue;
-        const dates: string[] = H.pairDates(pair, d, LESSONS);
-        if (dates.length === LESSONS && dates.every((x) => free(x, h))) {
+        const dates: string[] = H.pairDates(pair, d, count);
+        if (dates.length === count && dates.every((x) => free(x, h))) {
           out.push({ teacher_id: t.user_id, teacher: t.display_name ?? "Преподаватель", setup_id: setup.id, setup: setup.name, setup_kind: setup.kind ?? null, levels: t.levels ?? [], day_pair: pair, hour: h, start_date: d, load });
           break;
         }
@@ -64,7 +64,8 @@ const best = (list: Combo[]) => [...list].sort((a, b) => a.start_date.localeComp
 export function makeSelfSub(H: any) {
   const actions: Record<string, (c: any) => Promise<unknown>> = {
     async sub_self_options({ s, p }) {
-      const all = await buildCombos(s, H);
+      const trial = p.kind === "trial", n = trial ? 1 : LESSONS;
+      const all = await buildCombos(s, H, n);
       const sel = parseSel(p);
       const uniq = <T>(a: T[]) => [...new Set(a)];
       const forField = (f: keyof Sel) => all.filter((c) => fits(c, sel, f));
@@ -81,25 +82,30 @@ export function makeSelfSub(H: any) {
         },
         catalog: { levels: LEVELS, setups: SETUP_KINDS },
         count: matching.length,
-        pick: pick && { teacher_id: pick.teacher_id, teacher: pick.teacher, setup: pick.setup, setup_kind: pick.setup_kind, day_pair: pick.day_pair, hour: pick.hour, start_date: pick.start_date, dates: H.pairDates(pick.day_pair, pick.start_date, LESSONS).map((d: string) => localToUtc(d, pick.hour).toISOString()) },
-        amount: H.price(s, "subscription"),
-        slot_minutes: s.schedule.slot_minutes, lessons: LESSONS,
+        pick: pick && { teacher_id: pick.teacher_id, teacher: pick.teacher, setup: pick.setup, setup_kind: pick.setup_kind, day_pair: pick.day_pair, hour: pick.hour, start_date: pick.start_date, dates: H.pairDates(pick.day_pair, pick.start_date, n).map((d: string) => localToUtc(d, pick.hour).toISOString()) },
+        amount: H.price(s, trial ? "trial" : "subscription"),
+        slot_minutes: s.schedule.slot_minutes, lessons: n,
       };
     },
 
     // Запись: создаём абонемент и 8 уроков со статусом «бронь», время держится на срок оплаты (как у предложений менеджера)
     async sub_self_create({ user, s, p }) {
+      const trial = p.kind === "trial";
       const { data: held } = await db.from("lessons").select("id,hold_expires_at").eq("student_id", user.id).eq("status", "hold").not("subscription_id", "is", null).limit(20);
       if ((held ?? []).some((l: any) => !l.hold_expires_at || new Date(l.hold_expires_at) > new Date())) fail("У вас уже есть неоплаченная запись на абонемент. Загрузите чек или дождитесь снятия брони.");
-      const all = await buildCombos(s, H);
+      if (trial) {
+        const { data: prev } = await db.from("subscriptions").select("id,status").eq("student_id", user.id).in("status", ["pending_payment", "active", "finished"]).limit(1);
+        if ((prev ?? []).length) fail("Пробный урок доступен только новым ученикам. Запишитесь на абонемент.");
+      }
+      const all = await buildCombos(s, H, trial ? 1 : LESSONS);
       const c = all.find((x) => x.teacher_id === p.teacher_id && x.day_pair === p.day_pair && x.hour === Number(p.start_hour));
       if (!c || c.start_date !== p.start_date) fail("Это время только что заняли. Выберите заново.", 409);
       let admin = (await db.from("users").select("*").contains("roles", ["owner"]).limit(1).single()).data;
       if (!admin) fail("Школа ещё не настроена", 503);
-      const r: any = await H.actions.subscription_create({ user: admin, s, p: { student_id: user.id, teacher_id: c.teacher_id, kind: "subscription", day_pair: c.day_pair, start_date: c.start_date, start_hour: c.hour } });
+      const r: any = await H.actions.subscription_create({ user: admin, s, p: { student_id: user.id, teacher_id: c.teacher_id, kind: trial ? "trial" : "subscription", day_pair: c.day_pair, start_date: c.start_date, date: c.start_date, start_hour: c.hour } });
       const holdUntil = new Date(Date.now() + proposalCfg(s).hold_minutes * 60_000).toISOString();
       await db.from("lessons").update({ status: "hold", hold_expires_at: holdUntil }).eq("subscription_id", r.subscription.id).eq("status", "scheduled");
-      await notifyStaff(`🆕 Запись на абонемент из приложения: <b>${esc([user.first_name, user.last_name].filter(Boolean).join(" ") || (user.username ? "@" + user.username : "Гость"))}</b>\nПреподаватель: ${esc(c.teacher)} · ${c.day_pair === "mon_wed" ? "Пн+Ср" : "Вт+Чт"} ${c.hour}:00\nСтарт: ${fmtDateTime(localToUtc(c.start_date, c.hour))}\nВремя закреплено до оплаты; чек придёт на проверку.`);
+      await notifyStaff(`🆕 Запись из приложения (${trial ? "пробный урок" : "абонемент"}): <b>${esc([user.first_name, user.last_name].filter(Boolean).join(" ") || (user.username ? "@" + user.username : "Гость"))}</b>\nПреподаватель: ${esc(c.teacher)} · ${c.day_pair === "mon_wed" ? "Пн+Ср" : "Вт+Чт"} ${c.hour}:00\nСтарт: ${fmtDateTime(localToUtc(c.start_date, c.hour))}\nВремя закреплено до оплаты; чек придёт на проверку.`);
       return { subscription: r.subscription, payment: r.payment, hold_until: holdUntil };
     },
   };

@@ -268,10 +268,10 @@ async function renderHome() {
     ${links.length ? `<div class="icons">${links.map(([k, t, u, m]) => `<a href="#" class="ico ${m ? "mgr" : ""}" data-open="${esc(u)}" aria-label="${esc(t)}" title="${esc(t)}">${svg(ICON[k])}</a>`).join("")}</div>` : ""}
     ${s.school.address ? `<p class="small muted">${esc(s.school.address)}</p>` : ""}`;
   bindPay($app); bindBanner($app);
-  q($app, "#trial").onclick = () => managerSheet("пробный урок");
+  q($app, "#trial").onclick = trialSheet;
   q($app, "#sub").onclick = subscriptionSheet;
-  q($app, "#weekend").onclick = indivRequestSheet;
-  q($app, "#rent").onclick = () => { S.sub.rentBack = "home"; S.tab = "rent"; render(); window.scrollTo(0, 0); };
+  q($app, "#weekend").onclick = weekendSheet;
+  q($app, "#rent").onclick = rentSheet;
   q($app, "#certbuy").onclick = certBuy;
 }
 function leadForm(type, title) {
@@ -443,7 +443,7 @@ async function renderCourse(box) {
   html += pastLessonsHtml(lessons.filter((l) => !lessonUpcoming(l) && !["moved", "cancelled"].includes(l.status)).reverse(), "Прошедшие уроки");
   box.innerHTML = html;
   bindPay(box);
-  const tt = q(box, "#toTrial"); if (tt) tt.onclick = () => managerSheet("пробный урок");
+  const tt = q(box, "#toTrial"); if (tt) tt.onclick = trialSheet;
   const cm = q(box, "#toCourseMgr"); if (cm) cm.onclick = subscriptionSheet;
   box.querySelectorAll("[data-move]").forEach((b) => b.onclick = () => transferSheet(b.dataset.move));
   box.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = () => {

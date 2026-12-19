@@ -68,6 +68,7 @@ function rentSheet() {
 // Самостоятельная запись: поля в любом порядке, варианты остальных полей сужаются
 async function subPicker(kind = "subscription") {
   const trial = kind === "trial";
+  // Фильтр «сетап» убран из подбора (вернём при необходимости): setup всегда пустой
   const st = { days: "", hour: "", teacher_id: "", level: "", setup: "" };
   let data = null, seq = 0, loading = false;
   const params = () => ({ kind, days: st.days || null, hour: st.hour === "" ? null : Number(st.hour), teacher_id: st.teacher_id || null, level: st.level || null, setup: st.setup || null });
@@ -106,7 +107,6 @@ async function subPicker(kind = "subscription") {
       <label>Время</label>${chips("hour", o.hours.map((h) => [h, `${h}–${h + h2}`]), "Любое")}
       <label>Преподаватель</label>${chips("teacher_id", o.teachers.map((t) => [t.id, t.name]), "Любой")}
       <label>Уровень</label>${chips("level", o.levels.map((k) => [k, cat.levels[k]]), "Любой")}
-      <label>Сетап</label>${chips("setup", o.setups.map((k) => [k, cat.setups[k]]), "Любой")}
       ${any ? `<button class="btn sm ghost" id="reset" style="margin:8px 0">Сбросить выбор</button>` : ""}
       ${result}
       <button class="btn primary" id="go" ${data.count ? "" : "disabled"}>Записаться самостоятельно · ${money(data.amount)}</button>
@@ -116,7 +116,7 @@ async function subPicker(kind = "subscription") {
     bindLinks(body);
     body.querySelectorAll("[data-f]").forEach((b) => b.onclick = () => { if (loading) return; st[b.dataset.f] = b.dataset.v; load(); });
     const rs = q(body, "#reset"); if (rs) rs.onclick = () => { Object.keys(st).forEach((k) => st[k] = ""); load(); };
-    q(body, "#mgr").onclick = () => managerSheet(trial ? "пробный урок" : "абонемент", null, "Пожелания: " + (["days", "hour", "teacher_id", "level", "setup"].map((k) => st[k] ? (k === "hour" ? `время ${st[k]}:00` : `${{ days: "дни", teacher_id: "преподаватель", level: "уровень", setup: "сетап" }[k]} ${k === "days" ? SUB_DAYS[st[k]] || st[k] : k === "teacher_id" ? ((data.options.teachers.find((t) => t.id === st[k]) || {}).name || st[k]) : k === "level" ? ((cat.levels || {})[st[k]] || st[k]) : ((cat.setups || {})[st[k]] || st[k])}`) : "").filter(Boolean).join(", ") || "не выбраны"));
+    q(body, "#mgr").onclick = () => managerSheet(trial ? "пробный урок" : "абонемент", null, "Пожелания: " + (["days", "hour", "teacher_id", "level"].map((k) => st[k] ? (k === "hour" ? `время ${st[k]}:00` : `${{ days: "дни", teacher_id: "преподаватель", level: "уровень", setup: "сетап" }[k]} ${k === "days" ? SUB_DAYS[st[k]] || st[k] : k === "teacher_id" ? ((data.options.teachers.find((t) => t.id === st[k]) || {}).name || st[k]) : k === "level" ? ((cat.levels || {})[st[k]] || st[k]) : ((cat.setups || {})[st[k]] || st[k])}`) : "").filter(Boolean).join(", ") || "не выбраны"));
     q(body, "#go").onclick = async () => {
       if (loading || !data.pick) return;
       if (!(await ensureOffer())) { subPicker(kind); return; }

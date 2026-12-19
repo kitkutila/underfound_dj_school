@@ -352,7 +352,12 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     }
     return { date, hours, rental_hour: s.prices.rental_hour, min_hours: s.schedule.min_rental_hours, buffer_min: Math.round(rentalBufMs(s.schedule) / 60_000) };
   },
-  async rental_create({ user, s, p }) {
+  async rental_create({ user: caller, s, p }) {
+    // Администратор может забронировать студию за резидента (student_id); резидент — только за себя
+    const forOther = !!p.student_id && p.student_id !== caller.id;
+    if (forOther) need(caller, "admin", "owner");
+    const user = forOther ? (await db.from("users").select("*").eq("id", p.student_id).maybeSingle()).data : caller;
+    if (!user) fail("Резидент не найден", 404);
     const date: string = p.date; const h = Number(p.start_hour); const n = Number(p.hours);
     if (!s.schedule.rental_days.includes(weekdayOf(date))) fail("В этот день аренды нет");
     if (!Number.isInteger(h) || !Number.isInteger(n) || n < 1) fail("Выберите время");
@@ -372,17 +377,21 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const extraIds: string[] = Array.isArray(p.extras) ? p.extras : [];
     const { data: exRows } = extraIds.length ? await db.from("rental_extras").select("*").in("id", extraIds).eq("active", true) : { data: [] };
     const extras = (exRows ?? []).map((x: any) => ({ id: x.id, name: x.name, price: x.price_type === "per_hour" ? x.price * n : x.price, price_type: x.price_type }));
-    const amount = price(s, "rental", n) + extras.reduce((sum: number, x: any) => sum + x.price, 0);
+    const listed = price(s, "rental", n) + extras.reduce((sum: number, x: any) => sum + x.price, 0);
+    const amount = forOther && p.amount != null && p.amount !== "" ? Math.max(0, Math.round(Number(p.amount)) || 0) : listed;
     // «Дополнительно»: позиции, о которых админ ответит «есть / нет»
     const wishes: string[] = (Array.isArray(p.wishes) ? p.wishes : []).map((x: any) => String(x ?? "").trim().slice(0, 200)).filter(Boolean).slice(0, 10);
     const requests = wishes.map((text) => ({ id: crypto.randomUUID(), text, status: "pending", answer: null, answered_at: null }));
-    const holdUntil = new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString();
-    const { data: rental, error } = await db.from("rentals").insert({ renter_id: user.id, setup_id: sid, starts_at: start.toISOString(), ends_at: end.toISOString(), amount, extras, requests, hold_expires_at: holdUntil }).select("*").single();
+    const free = forOther && amount === 0;
+    const holdUntil = free ? null : new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString();
+    const { data: rental, error } = await db.from("rentals").insert({ renter_id: user.id, setup_id: sid, starts_at: start.toISOString(), ends_at: end.toISOString(), amount, extras, requests, hold_expires_at: holdUntil, ...(free ? { status: "confirmed" } : {}) }).select("*").single();
     if (error) throw error;
-    const pay = await createPayment(user.id, "rental", amount, rental.id);
-    await db.from("rentals").update({ payment_id: pay.id }).eq("id", rental.id);
+    const pay = free ? null : await createPayment(user.id, "rental", amount, rental.id);
+    if (pay) await db.from("rentals").update({ payment_id: pay.id }).eq("id", rental.id);
+    if (forOther && p.lead_id) await db.from("leads").update({ status: "converted" }).eq("id", p.lead_id);
+    if (forOther) await notifyUser(user.id, `🏠 Вам забронирована студия ${fmtDateTime(start.toISOString())}–${fmtDateTime(end.toISOString()).slice(-5)}.${amount > 0 ? ` К оплате: ${amount.toLocaleString("ru-RU")} ₸ — загрузите чек в приложении.` : " Оплата не требуется."}`);
     if (requests.length) await notifyStaff(`🛠 Запрос по аренде: ${esc(uname(user))}\n${fmtDateTime(start.toISOString())}–${fmtDateTime(end.toISOString()).slice(-5)}\n\nНужно:\n${requests.map((r) => "• " + esc(r.text)).join("\n")}\n\nОтветьте «есть / нет»: Панель → Аренда.`, "rental", `pay:${pay.id}`);
-    return { rental: { ...rental, payment_id: pay.id }, payment: pay };
+    return { rental: { ...rental, payment_id: pay ? pay.id : null }, payment: pay };
   },
   async rental_request_answer({ user, p }) {
     need(user, "admin", "owner");
@@ -974,6 +983,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const amount = p.amount != null && p.amount !== "" ? Math.max(0, Number(p.amount)) : price(s, "weekend_lesson");
     const pay = amount > 0 ? await createPayment(p.student_id, "weekend_lesson", amount, l.id) : null;
     const terms = xfer_max > 0 ? `\nПеренос: до ${xfer_max} раз, штраф ${xfer_pct}%, новая дата — не позже чем через ${xfer_days} дн.` : "\nПеренос не предусмотрен.";
+    if (p.lead_id) await db.from("leads").update({ status: "converted" }).eq("id", p.lead_id);
     await notifyUser(p.student_id, `🎧 Урок ${fmtDateTime(st)} с ${esc(t.display_name)}.${amount > 0 ? ` К оплате: ${amount.toLocaleString("ru-RU")} ₸` : ""}${terms}`);
     return { lesson: l, payment: pay };
   },

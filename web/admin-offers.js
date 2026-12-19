@@ -116,7 +116,7 @@ async function offerBuilder(pre = {}) {
       q(el, "#nBox").style.display = isR ? "" : "none"; q(el, "#exBox").style.display = isR ? "" : "none"; q(el, "#xfBox").style.display = k === "indiv" ? "" : "none";
       q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата";
       hour = null; q(el, "#slots").innerHTML = ""; setGo(false);
-      q(el, "#enr").style.display = isR || d ? "none" : "";
+      q(el, "#enr").style.display = d ? "none" : "";
     };
     q(el, "#kind").onchange = sync; sync();
     hour = d ? (P.start_hour ?? null) : (pre.hour ?? null);
@@ -157,9 +157,10 @@ async function offerBuilder(pre = {}) {
       if (!student.id) return toast("Записать можно только того, кто уже открывал бота или заведён карточкой. Отправьте ему предложение", true);
       const k = val(el, "#kind"), date = val(el, "#date");
       const base = { student_id: student.id, teacher_id: val(el, "#t"), start_hour: hour, amount: val(el, "#amt"), lead_id: pre.lead_id };
-      k === "indiv"
-        ? await run(() => api("weekend_lesson_create", { ...base, date, hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") }), "Записано")
-        : await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date }), "Записано, резиденту отправлено уведомление");
+      if (k === "rental") await run(() => api("rental_create", { student_id: student.id, lead_id: pre.lead_id, date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), amount: val(el, "#amt"), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex) }), "Студия забронирована, резиденту отправлено уведомление");
+      else if (k === "indiv")
+        await run(() => api("weekend_lesson_create", { ...base, date, hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") }), "Записано");
+      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date }), "Записано, резиденту отправлено уведомление");
       closeSheet(); renderAdmin();
     };
   });

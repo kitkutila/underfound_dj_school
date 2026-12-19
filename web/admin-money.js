@@ -219,5 +219,24 @@ async function aSettings(box) {
     await run(() => api("settings_set", { key, value }), "Сохранено");
     const me = await api("me"); S.settings = me.settings;
   });
+  await notifySettings(box);
   await topicsSettings(box);
+}
+
+// Уведомления бота: у каждого администратора свои переключатели; фаундер видит и меняет всех
+async function notifySettings(box) {
+  let d; try { d = await api("notify_prefs_get"); } catch (_) { return; }
+  if (!d || !Array.isArray(d.staff) || !d.events) return;
+  const card = document.createElement("div"); card.className = "card"; card.id = "ntf";
+  const staff = [...d.staff].sort((a, b) => (b.me - a.me) || a.name.localeCompare(b.name));
+  card.innerHTML = `<h3>Уведомления</h3><p class="small muted">Что присылает бот. По умолчанию всё включено. Сообщения ученикам и преподавателям (подтверждения, напоминания) не отключаются.</p>`
+    + staff.map((u) => `<details class="card" data-u="${u.id}"><summary><b>${esc(u.name)}</b>${u.me ? " (вы)" : ""}${u.tg ? "" : ` <span class="chip warn">нет Telegram</span>`}<span class="small muted" data-cnt> · выключено: ${u.off.length}</span></summary>
+      ${Object.entries(d.events).map(([k, l]) => `<label class="check"><input type="checkbox" data-ev="${k}" ${u.off.includes(k) ? "" : "checked"}> <span>${esc(l)}</span></label>`).join("")}
+      <button class="btn sm primary" data-sv>Сохранить</button></details>`).join("");
+  box.appendChild(card);
+  card.querySelectorAll("[data-u]").forEach((c) => q(c, "[data-sv]").onclick = async () => {
+    const off = [...c.querySelectorAll("[data-ev]")].filter((x) => !x.checked).map((x) => x.dataset.ev);
+    await run(() => api("notify_prefs_set", { user_id: c.dataset.u, off }), "Сохранено");
+    q(c, "[data-cnt]").textContent = ` · выключено: ${off.length}`;
+  });
 }

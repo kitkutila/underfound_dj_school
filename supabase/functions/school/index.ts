@@ -1,5 +1,5 @@
 // UNDERFOUND API: один эндпоинт, действия по ролям. Авторизация — подпись Telegram initData.
-import {
+import { NOTIFY_EVENTS, tgSendDocument,
   addDays, cors, db, esc, fail, fmtDateTime, getSettings, HttpError, json, local, localToUtc,
   notifyStaff, notifyUser, sha256Hex, upsertTgUser, verifyInitData, weekdayOf,
 } from "./core.ts";
@@ -122,6 +122,39 @@ async function releaseHolds(pay: any) {
   if (pay.purpose === "transfer_fee" || pay.purpose === "weekend_lesson") await db.from("lessons").update({ hold_expires_at: null }).eq("id", pay.ref_id).eq("status", "hold");
   if (pay.purpose === "subscription" || pay.purpose === "trial") await db.from("lessons").update({ hold_expires_at: null }).eq("subscription_id", pay.ref_id).eq("status", "hold");
 }
+/** Куда открыть приложение по кнопке в уведомлении о возврате или заявке */
+const PAY_CAT: Record<string, string> = { subscription: "course", trial: "course", transfer_fee: "course", rental: "rent", weekend_lesson: "indiv", certificate: "cert", product: "other" };
+const PAY_CAT_RU: Record<string, string> = { course: "Обучение", rent: "Аренда зала", indiv: "Индивы", cert: "Сертификаты", other: "Покупки" };
+/** Покупки пользователя: фильтры p.from / p.to (даты) и p.kinds (course, rent, indiv, cert); без kinds — все */
+async function purchasesRows(user: U, p: any) {
+  const { data } = await db.from("payments").select("id,created_at,purpose,amount,status,ref_id").eq("user_id", user.id).order("created_at", { ascending: false }).limit(1000);
+  const all = data ?? [];
+  const ids = (purpose: string[]) => all.filter((x: any) => purpose.includes(x.purpose) && x.ref_id).map((x: any) => x.ref_id);
+  const load = async (table: string, cols: string, list: string[]) => list.length ? (await db.from(table).select(cols).in("id", list)).data ?? [] : [];
+  const [rentals, lessons, subs, certs, prods] = await Promise.all([
+    load("rentals", "id,starts_at", ids(["rental"])), load("lessons", "id,starts_at", ids(["weekend_lesson", "transfer_fee"])),
+    load("subscriptions", "id,starts_on,kind", ids(["subscription", "trial"])), load("certificates", "id,kind,value", ids(["certificate"])), load("products", "id,title", ids(["product"])),
+  ]);
+  const by = (arr: any[]) => new Map<string, any>(arr.map((x: any) => [x.id, x]));
+  const R = by(rentals), L = by(lessons), S = by(subs), C = by(certs), P = by(prods);
+  const kinds: string[] = Array.isArray(p?.kinds) ? p.kinds.map(String) : [];
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(p?.from ?? "") ? p.from : null, to = /^\d{4}-\d{2}-\d{2}$/.test(p?.to ?? "") ? p.to : null;
+  const rows = all.map((x: any) => {
+    const cat = PAY_CAT[x.purpose] ?? "other", d = local(new Date(x.created_at)).date;
+    const when = (iso?: string) => iso ? " · " + fmtDateTime(iso) : "";
+    const title = x.purpose === "rental" ? "Аренда студии" + when(R.get(x.ref_id)?.starts_at)
+      : x.purpose === "weekend_lesson" ? "Урок в выходной" + when(L.get(x.ref_id)?.starts_at)
+      : x.purpose === "transfer_fee" ? "Доплата за перенос" + when(L.get(x.ref_id)?.starts_at)
+      : x.purpose === "subscription" ? "Абонемент" + (S.get(x.ref_id) ? " · старт " + S.get(x.ref_id).starts_on.split("-").reverse().join(".") : "")
+      : x.purpose === "trial" ? "Пробный урок"
+      : x.purpose === "certificate" ? "Сертификат" + (C.get(x.ref_id) ? " · " + ({ trial: "пробный урок", subscription: "абонемент", amount: "на сумму" } as Record<string, string>)[C.get(x.ref_id).kind] : "")
+      : (P.get(x.ref_id)?.title ?? "Покупка");
+    return { id: x.id, date: d.split("-").reverse().join("."), day: d, created_at: x.created_at, category: cat, category_ru: PAY_CAT_RU[cat], title, amount: x.amount, status: x.status };
+  }).filter((r: any) => (!kinds.length || kinds.includes(r.category)) && (!from || r.day >= from) && (!to || r.day <= to));
+  return { rows, paid_total: rows.filter((r: any) => r.status === "approved").reduce((s: number, r: any) => s + r.amount, 0) };
+}
+const refundGo = (kind: string) => kind === "rental" ? "adm:rent:closed" : kind === "weekend_lesson" ? "adm:indiv:closed" : kind === "certificate" ? "adm:certs:used" : "adm:course:closed";
+const leadGo = (type: string) => type === "rental" ? "adm:rent:new" : type === "weekend_lesson" ? "adm:indiv:new" : "adm:course:new";
 const KIND_RU: Record<string, string> = { subscription: "абонемента", trial: "пробного урока", rental: "аренды студии", weekend_lesson: "урока", certificate: "сертификата", other: "покупки" };
 /** Отмена с возвратом: если деньги пришли или чек на проверке — создаём возврат. */
 async function refundForPayment(paymentId: string | null, kind: string, refId: string, amount: number | null, reason: string, by: string) {
@@ -138,7 +171,7 @@ async function refundForPayment(paymentId: string | null, kind: string, refId: s
   }).select("*").single();
   if (sum > 0) {
     await notifyUser(pay.user_id, `↩️ Отмена ${KIND_RU[kind] ?? "покупки"}${reason ? `: ${esc(reason)}` : ""}.\nОформляем возврат ${sum.toLocaleString("ru-RU")} ₸ — сообщим, когда отправим.`);
-    await notifyStaff(`↩️ Нужен возврат ${sum.toLocaleString("ru-RU")} ₸ (${KIND_RU[kind] ?? "покупка"}). Панель → «Отказы и возвраты».`);
+    await notifyStaff(`↩️ Нужен возврат ${sum.toLocaleString("ru-RU")} ₸ (${KIND_RU[kind] ?? "покупка"}). Панель → «Отказы и возвраты».`, "refund", refundGo(kind));
   }
   return r;
 }
@@ -266,7 +299,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (p.phone && p.phone !== user.phone) {
       const { data: groups } = await db.rpc("user_dupes");
       const g = (groups ?? []).find((x: any) => x.users.some((u: any) => u.id === user.id));
-      if (g) await notifyStaff(`👥 Возможный дубль: один телефон у профилей ${g.users.map((u: any) => "«" + esc(uname(u)) + "»").join(" и ")}. Объединить: Панель → Команда → Доступы.`);
+      if (g) await notifyStaff(`👥 Возможный дубль: один телефон у профилей ${g.users.map((u: any) => "«" + esc(uname(u)) + "»").join(" и ")}. Объединить: Панель → Команда → Доступы.`, "system", "adm:team:access");
     }
     return { ok: true };
   },
@@ -277,7 +310,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data } = await db.from("leads").insert({ user_id: user.id, type: p.type, name: p.name || uname(user), phone: phone || user.phone || null, preferences: p.preferences ? String(p.preferences).slice(0, 600) : null }).select("*").single();
     if (phone) await db.from("users").update({ phone }).eq("id", user.id);
     const label = { trial: "пробный урок", waitlist: "лист ожидания", weekend_lesson: "индив (через менеджера)", course: "курс (через менеджера)", rental: "аренда студии (через менеджера)" }[p.type as string];
-    await notifyStaff(`🆕 Заявка: <b>${label}</b>\n${esc(data.name)} ${user.username ? "@" + esc(user.username) : ""}\nТел: ${esc(phone || user.phone || "—")}\n${esc(p.preferences || "")}\nОткройте заявку и нажмите «Собрать предложение».`);
+    await notifyStaff(`🆕 Заявка: <b>${label}</b>\n${esc(data.name)} ${user.username ? "@" + esc(user.username) : ""}\nТел: ${esc(phone || user.phone || "—")}\n${esc(p.preferences || "")}\nОткройте заявку и нажмите «Собрать предложение».`, "lead", leadGo(p.type));
     return data;
   },
   async my_payments({ user }) {
@@ -298,7 +331,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await db.from("payments").update({ receipt_path: path, receipt_hash: hash, status: "pending", reject_reason: null }).eq("id", pay.id);
     await releaseHolds(pay);
     const purposeRu: Record<string, string> = { trial: "пробный", subscription: "абонемент", transfer_fee: "доплата за перенос", rental: "аренда", certificate: "сертификат", weekend_lesson: "урок Пт–Вс" };
-    await notifyStaff(`🧾 Новый чек на проверку: <b>${purposeRu[pay.purpose]}</b>, ${pay.amount.toLocaleString("ru-RU")} ₸\nОт: ${esc(uname(user))}${dup && dup.length ? "\n⚠️ Такой же файл чека уже присылали раньше!" : ""}`);
+    await notifyStaff(`🧾 Новый чек на проверку: <b>${purposeRu[pay.purpose]}</b>, ${pay.amount.toLocaleString("ru-RU")} ₸\nОт: ${esc(uname(user))}${dup && dup.length ? "\n⚠️ Такой же файл чека уже присылали раньше!" : ""}`, "receipt", `pay:${pay.id}`);
     return { ok: true, duplicate: !!(dup && dup.length) };
   },
 
@@ -348,7 +381,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (error) throw error;
     const pay = await createPayment(user.id, "rental", amount, rental.id);
     await db.from("rentals").update({ payment_id: pay.id }).eq("id", rental.id);
-    if (requests.length) await notifyStaff(`🛠 Запрос по аренде: ${esc(uname(user))}\n${fmtDateTime(start.toISOString())}–${fmtDateTime(end.toISOString()).slice(-5)}\n\nНужно:\n${requests.map((r) => "• " + esc(r.text)).join("\n")}\n\nОтветьте «есть / нет»: Панель → Аренда.`);
+    if (requests.length) await notifyStaff(`🛠 Запрос по аренде: ${esc(uname(user))}\n${fmtDateTime(start.toISOString())}–${fmtDateTime(end.toISOString()).slice(-5)}\n\nНужно:\n${requests.map((r) => "• " + esc(r.text)).join("\n")}\n\nОтветьте «есть / нет»: Панель → Аренда.`, "rental", `pay:${pay.id}`);
     return { rental: { ...rental, payment_id: pay.id }, payment: pay };
   },
   async rental_request_answer({ user, p }) {
@@ -390,7 +423,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!(rating >= 1 && rating <= 5)) fail("Поставьте оценку от 1 до 5");
     await db.from("rentals").update({ rating, rating_comment: p.comment || null, rated_at: new Date().toISOString() }).eq("id", r.id);
     const stars = "★".repeat(rating) + "☆".repeat(5 - rating);
-    await notifyStaff(`${rating <= 3 ? "⚠️ Низкая оценка аренды" : "⭐️ Оценка аренды"}: ${stars}\n${esc(uname(user))} · ${fmtDateTime(r.starts_at)}${r.setup ? " · " + esc(r.setup.name) : ""}${p.comment ? "\n«" + esc(p.comment) + "»" : ""}`);
+    await notifyStaff(`${rating <= 3 ? "⚠️ Низкая оценка аренды" : "⭐️ Оценка аренды"}: ${stars}\n${esc(uname(user))} · ${fmtDateTime(r.starts_at)}${r.setup ? " · " + esc(r.setup.name) : ""}${p.comment ? "\n«" + esc(p.comment) + "»" : ""}`, "rating", "adm:rent");
     return { ok: true };
   },
   async my_rentals({ user }) {
@@ -426,7 +459,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await db.from("rentals").update({ status: "cancelled", cancel_reason: reason, cancelled_at: new Date().toISOString(), cancelled_by: user.id }).eq("id", r.id);
     const refund = await refundForPayment(r.payment_id, "rental", r.id, refundAmount, reason, user.id);
     if (r.renter_id !== user.id) await notifyUser(r.renter_id, `❌ Бронь студии ${fmtDateTime(r.starts_at)} отменена${reason ? `: ${esc(reason)}` : ""}.`);
-    else await notifyStaff(`❌ Аренда отменена резидентом: ${esc(uname(user))}\n${fmtDateTime(r.starts_at)}${r.setup ? " · " + esc(r.setup.name) : ""}${q && q.pct ? `\nШтраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸` : ""}${q && q.refund > 0 && q.paid > 0 ? `\nК возврату: ${q.refund.toLocaleString("ru-RU")} ₸` : ""}`);
+    else await notifyStaff(`❌ Аренда отменена резидентом: ${esc(uname(user))}\n${fmtDateTime(r.starts_at)}${r.setup ? " · " + esc(r.setup.name) : ""}${q && q.pct ? `\nШтраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸` : ""}${q && q.refund > 0 && q.paid > 0 ? `\nК возврату: ${q.refund.toLocaleString("ru-RU")} ₸` : ""}`, "rental", "adm:rent");
     return { ok: true, refund, penalty: q?.penalty ?? 0, pct: q?.pct ?? 0 };
   },
   async rental_move({ user, s, p }) {
@@ -454,7 +487,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
     if (conflict) fail("Это время уже занято");
     await db.from("rentals").update({ starts_at: start.toISOString(), ends_at: end.toISOString(), moves_used: (r.moves_used ?? 0) + 1, orig_starts_at: orig, reminded: false }).eq("id", r.id);
-    await notifyStaff(`🔁 Перенос аренды: ${esc(uname(user))}${r.setup ? " · " + esc(r.setup.name) : ""}\nБыло: ${fmtDateTime(r.starts_at)}\nСтало: ${fmtDateTime(start.toISOString())}`);
+    await notifyStaff(`🔁 Перенос аренды: ${esc(uname(user))}${r.setup ? " · " + esc(r.setup.name) : ""}\nБыло: ${fmtDateTime(r.starts_at)}\nСтало: ${fmtDateTime(start.toISOString())}`, "rental", "adm:rent");
     return { ok: true, starts_at: start.toISOString(), ends_at: end.toISOString() };
   },
   async rental_finish({ user, s, p }) {
@@ -482,6 +515,27 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await db.from("certificates").update({ payment_id: pay.id }).eq("id", cert.id);
     return { certificate: cert, payment: pay };
   },
+  // Резидент отменяет свой неоплаченный сертификат (оплата отменяется; если чек уже был — оформляется возврат)
+  async certificate_cancel({ user, p }) {
+    const { data: c } = await db.from("certificates").select("*").eq("id", p.id).maybeSingle();
+    if (!c || c.buyer_id !== user.id) fail("Сертификат не найден", 404);
+    if (c.status !== "pending") fail("Отменить можно только сертификат, который ещё не оплачен. Оплаченный — через администратора");
+    await db.from("certificates").update({ status: "cancelled", cancelled_by: user.id }).eq("id", c.id);
+    await refundForPayment(c.payment_id, "certificate", c.id, null, "Сертификат отменён резидентом", user.id);
+    await notifyStaff(`❌ Сертификат ${c.value.toLocaleString("ru-RU")} ₸ отменён резидентом: ${esc(uname(user))}`, "cert", "adm:certs");
+    return { ok: true };
+  },
+  // История покупок: список и выгрузка с фильтрами (период, категории)
+  async purchases_list({ user, p }) { return await purchasesRows(user, p); },
+  async purchases_export({ user, p }) {
+    const { rows } = await purchasesRows(user, p);
+    const st: Record<string, string> = { awaiting_receipt: "ждёт чека", pending: "на проверке", approved: "оплачено", rejected: "чек отклонён", cancelled: "отменено" };
+    const cell = (v: unknown) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+    const csv = "\uFEFF" + ["Дата;Категория;Покупка;Сумма, ₸;Статус", ...rows.map((r: any) => [r.date, r.category_ru, r.title, r.amount, st[r.status] ?? r.status].map(cell).join(";"))].join("\r\n");
+    const filename = `underfound-pokupki-${local(new Date()).date}.csv`;
+    if (p.send && user.tg_id && await tgSendDocument(user.tg_id, filename, csv, `История покупок: ${rows.length} шт.`)) return { sent: true, count: rows.length };
+    return { sent: false, count: rows.length, csv, filename };
+  },
   async my_certificates({ user }) {
     const { data } = await db.from("certificates").select("*").eq("buyer_id", user.id).order("created_at", { ascending: false });
     return data;
@@ -495,7 +549,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!pr) fail("Товар не найден");
     const qty = Math.max(1, Math.min(20, Number(p.qty) || 1));
     const pay = await createPayment(user.id, "product", pr.price * qty, pr.id);
-    await notifyStaff(`🛍 Заказ: <b>${esc(pr.title)}</b> × ${qty} = ${(pr.price * qty).toLocaleString("ru-RU")} ₸\n${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nОжидаем оплату.`);
+    await notifyStaff(`🛍 Заказ: <b>${esc(pr.title)}</b> × ${qty} = ${(pr.price * qty).toLocaleString("ru-RU")} ₸\n${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nОжидаем оплату.`, "order", `pay:${pay.id}`);
     return { payment: pay };
   },
   async cert_view({ user, p }) {
@@ -522,7 +576,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await db.from("certificates").update({ status: "redeemed", redeemed_by: user.id, redeemed_at: new Date().toISOString(), preferred_at: p.starts_at, redeem_comment: p.comment || null }).eq("id", c.id);
     if (p.phone) await db.from("users").update({ phone: p.phone }).eq("id", user.id);
     const kindRu = { trial: "пробный урок", subscription: "абонемент", amount: `${c.value.toLocaleString("ru-RU")} ₸` }[c.kind as string];
-    await notifyStaff(`🎁 По сертификату ${esc(c.code)} (${kindRu}) выбрано время: <b>${fmtDateTime(p.starts_at)}</b>\n${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}${p.phone ? " · " + esc(p.phone) : ""}${p.comment ? "\n" + esc(p.comment) : ""}\nНазначьте преподавателя: Панель → Сертификаты.`);
+    await notifyStaff(`🎁 По сертификату ${esc(c.code)} (${kindRu}) выбрано время: <b>${fmtDateTime(p.starts_at)}</b>\n${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}${p.phone ? " · " + esc(p.phone) : ""}${p.comment ? "\n" + esc(p.comment) : ""}\nНазначьте преподавателя: Панель → Сертификаты.`, "cert", "adm:certs");
     return { ok: true };
   },
   async cert_redeem({ user, p }) {
@@ -532,7 +586,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (c.expires_on && c.expires_on < local(new Date()).date) fail("Срок действия сертификата истёк");
     await db.from("certificates").update({ status: "redeemed", redeemed_by: user.id, redeemed_at: new Date().toISOString() }).eq("id", c.id);
     const kindRu = { trial: "пробный урок", subscription: "абонемент", amount: `${c.value} ₸` }[c.kind as string];
-    await notifyStaff(`🎁 Активирован сертификат ${esc(code)} (${kindRu})\nРезидент: ${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nСвяжитесь и запишите на урок.`);
+    await notifyStaff(`🎁 Активирован сертификат ${esc(code)} (${kindRu})\nРезидент: ${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nСвяжитесь и запишите на урок.`, "cert", "adm:certs");
     return { ok: true, kind: c.kind, value: c.value };
   },
 
@@ -618,7 +672,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const refund = pay ? await refundForPayment(pay.id, "weekend_lesson", l.id, refundAmount, reason, user.id) : null;
     await notifyUser(l.teacher_id, `❌ Индив ${fmtDateTime(l.starts_at)} отменён (${esc(uname(user))}).`);
     if (byStaff && l.student_id !== user.id && !(refund && refund.status === "pending")) await notifyUser(l.student_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён: ${esc(reason)}.`);
-    if (!byStaff) await notifyStaff(`❌ Индив отменён резидентом: ${esc(uname(user))}\n${fmtDateTime(l.starts_at)}${q && q.pct ? `\nШтраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸` : ""}`);
+    if (!byStaff) await notifyStaff(`❌ Индив отменён резидентом: ${esc(uname(user))}\n${fmtDateTime(l.starts_at)}${q && q.pct ? `\nШтраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸` : ""}`, "indiv", "adm:indiv");
     return { ok: true, refund, penalty: q?.penalty ?? 0, pct: q?.pct ?? 0 };
   },
   async indiv_transfer_options({ user, s, p }) {
@@ -742,7 +796,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data: r } = await db.from("equipment_requests").insert({ author_id: user.id, setup_id: p.setup_id || rental?.setup_id || null, type: p.type || (rental ? "broken" : "other"), text: text || "Фото без описания", rental_id: rental?.id ?? null }).select("*").single();
     if (p.photo) { const path = `equipment/${r.id}.${extOf(p.mime)}`; await uploadFile(path, p.photo, p.mime); await db.from("equipment_requests").update({ photo_path: path }).eq("id", r.id); }
     const t = { broken: "Сломалось", buy: "Нужно купить", repair: "Нужен ремонт", other: "Другое" }[p.type as string] ?? (rental ? "Проблема" : "Запрос");
-    await notifyStaff(`🎛 Оборудование: <b>${t}</b>\n${esc(text || "Фото без описания")}${p.photo ? "\n📷 Фото приложено — Панель → Склад" : ""}\nОт: ${esc(uname(user))}${rental ? `\nАренда: ${fmtDateTime(rental.starts_at)}${rental.setup ? " · " + esc(rental.setup.name) : ""}` : ""}`);
+    await notifyStaff(`🎛 Оборудование: <b>${t}</b>\n${esc(text || "Фото без описания")}${p.photo ? "\n📷 Фото приложено — Панель → Склад" : ""}\nОт: ${esc(uname(user))}${rental ? `\nАренда: ${fmtDateTime(rental.starts_at)}${rental.setup ? " · " + esc(rental.setup.name) : ""}` : ""}`, "equipment", "adm:stock:gear");
     return r;
   },
   async handover_create({ user, p }) {
@@ -758,7 +812,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       await uploadFile(path, ph.data, ph.mime); paths.push(path);
     }
     if (paths.length) await db.from("handovers").update({ photos: paths }).eq("id", h.id);
-    if (h.has_issue) await notifyStaff(`⚠️ ${p.kind === "checkin" ? "Приёмка" : "Сдача"} кабинета с замечанием\n${esc(uname(user))}: ${esc(p.note || "")}`);
+    if (h.has_issue) await notifyStaff(`⚠️ ${p.kind === "checkin" ? "Приёмка" : "Сдача"} кабинета с замечанием\n${esc(uname(user))}: ${esc(p.note || "")}`, "equipment", "adm:stock:gear");
     return { ok: true };
   },
 
@@ -962,7 +1016,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!r || r.user_id !== user.id) fail("Не найдено", 404);
     if (r.status !== "sent") fail("Возврат ещё не отправлен");
     await db.from("refunds").update({ status: "confirmed", confirmed_at: new Date().toISOString() }).eq("id", r.id);
-    await notifyStaff(`✅ ${esc(uname(user))} подтвердил получение возврата ${r.amount.toLocaleString("ru-RU")} ₸.`);
+    await notifyStaff(`✅ ${esc(uname(user))} подтвердил получение возврата ${r.amount.toLocaleString("ru-RU")} ₸.`, "refund", "adm:home");
     return { ok: true };
   },
   async schedule_range({ user, p }) {
@@ -1053,7 +1107,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const reason = String(p.reason || "").trim().slice(0, 300);
     const now = new Date().toISOString();
     const rid = pay!.ref_id;
-    if (pay!.purpose === "certificate") await db.from("certificates").update({ status: "cancelled" }).eq("id", rid).eq("status", "pending");
+    if (pay!.purpose === "certificate") await db.from("certificates").update({ status: "cancelled", cancelled_by: user.id }).eq("id", rid).eq("status", "pending");
     else if (pay!.purpose === "rental") await db.from("rentals").update({ status: "cancelled", cancel_reason: reason || "Заявка удалена администратором", cancelled_at: now, cancelled_by: user.id }).eq("id", rid).in("status", ["hold", "pending"]);
     else if (pay!.purpose === "subscription" || pay!.purpose === "trial") {
       await db.from("subscriptions").update({ status: "cancelled", cancel_reason: reason || "Заявка удалена администратором", cancelled_at: now, cancelled_by: user.id }).eq("id", rid).eq("status", "pending_payment");
@@ -1074,6 +1128,56 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     }
     await db.from("payments").update({ status: "cancelled", reject_reason: reason || null, reviewed_by: user.id, reviewed_at: now }).eq("id", pay!.id);
     await notifyUser(pay!.user_id, `🗑 Заявка на ${pay!.amount.toLocaleString("ru-RU")} ₸ удалена администратором${reason ? `: ${esc(reason)}` : ""}.\nЕсли это ошибка — напишите администратору.`);
+    return { ok: true };
+  },
+  // Карточка платежа для админа: что куплено, кто, чек — открывается из уведомления
+  async payment_card({ user, p }) {
+    need(user, "admin", "owner");
+    const { data: pay } = await db.from("payments").select("*, user:users!payments_user_id_fkey(id,first_name,last_name,username,phone)").eq("id", p.id).maybeSingle();
+    if (!pay) fail("Платёж не найден", 404);
+    const lines: string[] = [], rid = pay!.ref_id;
+    if (pay!.purpose === "rental") {
+      const { data: r } = await db.from("rentals").select("starts_at,ends_at,requests,status,setup:setups(name)").eq("id", rid).maybeSingle();
+      if (r) {
+        lines.push(`Аренда: ${fmtDateTime(r.starts_at)}–${fmtDateTime(r.ends_at).slice(-5)}${(r as any).setup ? " · " + (r as any).setup.name : ""}`);
+        for (const x of Array.isArray(r.requests) ? r.requests : []) lines.push("Запрос: " + (x.text ?? ""));
+      }
+    } else if (pay!.purpose === "subscription" || pay!.purpose === "trial") {
+      const { data: sb } = await db.from("subscriptions").select("starts_on,start_hour,lessons_total,teacher_id,status").eq("id", rid).maybeSingle();
+      if (sb) {
+        const { data: t } = await db.from("teachers").select("display_name").eq("user_id", sb.teacher_id).maybeSingle();
+        lines.push(`${pay!.purpose === "trial" ? "Пробный урок" : "Абонемент, уроков: " + sb.lessons_total}: старт ${sb.starts_on.split("-").reverse().join(".")} в ${sb.start_hour}:00${t ? " · " + t.display_name : ""}`);
+      }
+    } else if (pay!.purpose === "weekend_lesson" || pay!.purpose === "transfer_fee") {
+      const { data: l } = await db.from("lessons").select("starts_at,teacher_id").eq("id", rid).maybeSingle();
+      if (l) { const { data: t } = await db.from("teachers").select("display_name").eq("user_id", l.teacher_id).maybeSingle(); lines.push(`${pay!.purpose === "transfer_fee" ? "Доплата за перенос" : "Урок"}: ${fmtDateTime(l.starts_at)}${t ? " · " + t.display_name : ""}`); }
+    } else if (pay!.purpose === "certificate") {
+      const { data: c } = await db.from("certificates").select("kind,value,recipient_name").eq("id", rid).maybeSingle();
+      if (c) lines.push(`Сертификат: ${{ trial: "пробный урок", subscription: "абонемент", amount: "на сумму" }[c.kind as string] ?? c.kind}, ${c.value.toLocaleString("ru-RU")} ₸${c.recipient_name ? " · для " + c.recipient_name : ""}`);
+    } else if (pay!.purpose === "product") {
+      const { data: pr } = await db.from("products").select("title").eq("id", rid).maybeSingle();
+      if (pr) lines.push(`Товар: ${pr.title}`);
+    }
+    const path: string | null = pay!.receipt_path ?? null;
+    return { payment: pay, lines, receipt_url: path ? await signed(path) : null, receipt_is_image: !!path && /\.(jpe?g|png|webp|gif)$/i.test(path) };
+  },
+  // Настройки уведомлений: кто какие события получает (по умолчанию всё включено)
+  async notify_prefs_get({ user, s }) {
+    need(user, "admin", "owner");
+    let q = db.from("users").select("id,first_name,last_name,username,tg_id,roles").overlaps("roles", ["admin", "owner"]);
+    if (!has(user, "owner")) q = q.eq("id", user.id);
+    const { data } = await q;
+    const off: Record<string, string[]> = s.notify?.off ?? {};
+    return { events: NOTIFY_EVENTS, staff: (data ?? []).map((u: any) => ({ id: u.id, name: uname(u), tg: !!u.tg_id, owner: u.roles.includes("owner"), me: u.id === user.id, off: (off[u.id] ?? []).filter((k) => k in NOTIFY_EVENTS) })) };
+  },
+  async notify_prefs_set({ user, s, p }) {
+    need(user, "admin", "owner");
+    const uid = String(p.user_id || user.id);
+    if (uid !== user.id && !has(user, "owner")) fail("Чужие уведомления настраивает фаундер", 403);
+    const { data: target } = await db.from("users").select("id,roles").eq("id", uid).maybeSingle();
+    if (!target || !target.roles.some((r: string) => ["admin", "owner"].includes(r))) fail("Уведомления настраиваются для администраторов и фаундера");
+    const offList = (Array.isArray(p.off) ? p.off : []).map(String).filter((k: string) => k in NOTIFY_EVENTS);
+    await db.from("settings").upsert({ key: "notify", value: { off: { ...(s.notify?.off ?? {}), [uid]: offList } } });
     return { ok: true };
   },
   async equipment_list({ user }) {

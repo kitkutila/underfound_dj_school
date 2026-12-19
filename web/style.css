@@ -97,3 +97,4 @@ details.card > summary::after { content: " ▾"; color: var(--muted); } details.
 .opts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 6px; }
 .opts button { border: 1px solid var(--line); background: var(--card); color: var(--muted); border-radius: 999px; padding: 7px 13px; font: 600 13px Inter; cursor: pointer; }
 .opts button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.rcpt { display: block; width: 100%; max-height: 50vh; object-fit: contain; border-radius: 12px; margin: 8px 0; background: var(--card2); }

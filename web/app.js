@@ -966,23 +966,94 @@ function emailSheet() {
 }
 // Telegram: ссылка на бота, после /start профиль привяжется сам
 async function tgSheet() {
+  const change = !!S.me.tg_id, was = S.me.tg_id;
   let link;
   try { link = (await api("profile_tg_link")).link; } catch (e) { return toast(e.message, true); }
-  sheet(`<h2>Привязать Telegram</h2>
-    <p class="small muted">Откройте бота и нажмите Start — Telegram привяжется к этому профилю, и расписание с напоминаниями придут туда.</p>
+  sheet(`<h2>${change ? "Изменить Telegram" : "Привязать Telegram"}</h2>
+    <p class="small muted">${change ? "Откройте бота из нужного Telegram-аккаунта и нажмите Start — профиль, расписание и напоминания перейдут на него. Прежний аккаунт отвяжется." : "Откройте бота и нажмите Start — Telegram привяжется к этому профилю, и расписание с напоминаниями придут туда."}</p>
     <button class="btn primary" id="open">Открыть бота в Telegram</button>
     <button class="btn ghost" id="chk">Я нажал Start — проверить</button>`, (el) => {
     q(el, "#open").onclick = () => { if (inTg() && link.startsWith("https://t.me/")) tg.openTelegramLink(link); else window.open(link); };
     q(el, "#chk").onclick = async () => {
+      const before = S.me.id;
       await refreshMe().catch(() => {});
-      if (S.me.tg_id) { if (!myRoles().includes(S.role)) startRole(myRoles()[0]); toast("Telegram привязан"); closeSheet(); render(); }
-      else toast("Пока не видим привязку — нажмите Start в боте и проверьте ещё раз", true);
+      if (S.me.id !== before) { toast("Telegram изменён — этот аккаунт больше не привязан к профилю", true); closeSheet(); return; }
+      if (S.me.tg_id && S.me.tg_id !== was) { if (!myRoles().includes(S.role)) startRole(myRoles()[0]); toast(change ? "Telegram изменён" : "Telegram привязан"); closeSheet(); render(); }
+      else toast("Пока не видим изменений — нажмите Start в боте и проверьте ещё раз", true);
     };
   });
+}
+// ---------- сертификаты резидента: активные / отменённые и отклонённые / прошлые ----------
+const certGroup = (c) => {
+  if (c.status === "cancelled") return "cancelled";
+  const expired = c.expires_on && c.expires_on < localDate(new Date());
+  return c.status === "redeemed" || (c.status === "active" && expired) ? "past" : "active";
+};
+function drawCerts(certs) {
+  const box = q($app, "#certbox"); if (!box) return;
+  const tab = S.sub.certTab || "active";
+  const TABS = [["active", "Активные"], ["cancelled", "Отменённые и отклонённые"], ["past", "Прошлые"]];
+  const rows = certs.filter((c) => certGroup(c) === tab);
+  const status = (c) => c.status === "cancelled" ? (c.cancelled_by && c.cancelled_by === S.me.id ? `<span class="chip">отменён вами</span>` : `<span class="chip warn">отклонён администрацией</span>`)
+    : c.status === "active" && certGroup(c) === "past" ? `<span class="chip">истёк</span>` : chip(c.status);
+  box.innerHTML = `<div class="seg" id="ctabs">${TABS.map(([k, l]) => `<button data-ct="${k}" class="${tab === k ? "on" : ""}">${l} ${certs.filter((c) => certGroup(c) === k).length}</button>`).join("")}</div>`
+    + (rows.map((c) => `<div class="card"><div class="row between"><b>${CERT_KIND[c.kind] || ""} · ${money(c.value)}</b>${status(c)}</div>
+      ${c.recipient_name ? `<p class="small muted">Для: ${esc(c.recipient_name)}</p>` : ""}
+      ${c.code ? `<p><code>${esc(c.code)}</code>${c.expires_on ? ` · до ${fdate(c.expires_on)}` : ""}</p>` : `<p class="small muted">Код появится после подтверждения оплаты.</p>`}
+      ${c.code && tab === "active" && certLink(c.code) ? `<div style="text-align:center;margin:8px 0">${qrImg(certLink(c.code), 4)}</div><button class="btn sm" data-myqr="${c.id}">Поделиться сертификатом</button>` : ""}
+      ${c.status === "pending" ? `<p class="small muted">Ждёт оплаты — чек загружается в блоке «Ждут оплаты» выше.</p><button class="btn sm danger" data-ccancel="${c.id}">Отменить сертификат</button>` : ""}</div>`).join("")
+      || `<p class="muted">${tab === "active" ? "Активных сертификатов нет." : tab === "cancelled" ? "Отменённых и отклонённых нет." : "Прошлых сертификатов нет."}</p>`);
+  box.querySelectorAll("[data-ct]").forEach((b) => b.onclick = () => { S.sub.certTab = b.dataset.ct; drawCerts(certs); });
+  box.querySelectorAll("[data-myqr]").forEach((b) => b.onclick = () => certShareSheet(certs.find((x) => x.id === b.dataset.myqr)));
+  box.querySelectorAll("[data-ccancel]").forEach((b) => b.onclick = () => sheet(`<h2>Отменить сертификат?</h2><p class="small muted">Заявка на оплату отменится. Если вы уже загрузили чек, мы оформим возврат.</p>
+    <button class="btn danger" id="go">Отменить сертификат</button><button class="btn ghost" id="no">Не отменять</button>`, (el) => {
+    q(el, "#no").onclick = closeSheet;
+    q(el, "#go").onclick = async () => { await run(() => api("certificate_cancel", { id: b.dataset.ccancel }), "Сертификат отменён"); closeSheet(); renderMe(); };
+  }));
+}
+// ---------- история покупок: список, фильтры, выгрузка ----------
+const HIST_CATS = [["course", "Обучение"], ["rent", "Аренда зала"], ["indiv", "Индивы"], ["cert", "Сертификаты"]];
+function historySheet() {
+  const st = { custom: false, from: "", to: "", kinds: [] };
+  let seq = 0, data = null;
+  const params = () => ({ from: st.custom && st.from ? st.from : null, to: st.custom && st.to ? st.to : null, kinds: st.kinds });
+  sheet(`<p class="muted">Загрузка…</p>`);
+  async function load() {
+    const my = ++seq;
+    try { const r = await api("purchases_list", params()); if (my !== seq) return; data = r; draw(); }
+    catch (e) { toast(e.message, true); }
+  }
+  function draw() {
+    const body = document.querySelector("#sheet .sheet-body"), top = body.scrollTop;
+    body.innerHTML = `<h2>История покупок</h2>
+      <label>Период</label><div class="opts"><button data-p="all" class="${st.custom ? "" : "on"}">Всё время</button><button data-p="custom" class="${st.custom ? "on" : ""}">За период</button></div>
+      ${st.custom ? `<div class="row"><div style="flex:1"><label>С</label><input type="date" id="hf" value="${esc(st.from)}"></div><div style="flex:1"><label>По</label><input type="date" id="ht" value="${esc(st.to)}"></div></div>` : ""}
+      <label>Раздел</label><div class="opts"><button data-k="" class="${st.kinds.length ? "" : "on"}">Все</button>${HIST_CATS.map(([k, l]) => `<button data-k="${k}" class="${st.kinds.includes(k) ? "on" : ""}">${l}</button>`).join("")}</div>
+      <p class="small muted">Покупок: ${data.rows.length} · оплачено на ${money(data.paid_total)}</p>
+      ${data.rows.map((r) => `<div class="card"><div class="row between"><span>${esc(r.title)}</span>${chip(r.status)}</div><p class="small muted">${esc(r.category_ru)} · ${money(r.amount)} · ${esc(r.date)}</p></div>`).join("") || `<p class="muted">Ничего не найдено.</p>`}
+      <button class="btn primary" id="exp" ${data.rows.length ? "" : "disabled"}>Выгрузить в файл (CSV)</button>
+      <p class="small muted">${inTg() ? "Файл придёт вам в чат с ботом." : "Файл скачается на устройство."} Выгружается то, что выбрано выше.</p>`;
+    body.scrollTop = top;
+    body.querySelectorAll("[data-p]").forEach((b) => b.onclick = () => { st.custom = b.dataset.p === "custom"; load(); draw(); });
+    body.querySelectorAll("[data-k]").forEach((b) => b.onclick = () => { const k = b.dataset.k; st.kinds = !k ? [] : st.kinds.includes(k) ? st.kinds.filter((x) => x !== k) : [...st.kinds, k]; load(); });
+    const hf = q(body, "#hf"), ht = q(body, "#ht");
+    if (hf) hf.onchange = () => { st.from = hf.value; load(); };
+    if (ht) ht.onchange = () => { st.to = ht.value; load(); };
+    q(body, "#exp").onclick = async () => {
+      const r = await run(() => api("purchases_export", { ...params(), send: inTg() }));
+      if (!r) return;
+      if (r.sent) return toast("Файл отправлен в чат с ботом");
+      const url = URL.createObjectURL(new Blob([r.csv], { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a"); a.href = url; a.download = r.filename; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000); toast("Файл сохранён");
+    };
+  }
+  load();
 }
 async function renderMe() {
   const buyer = ["guest", "student"].includes(S.role);
   const [pays, certs, refunds] = buyer ? await Promise.all([api("my_payments"), api("my_certificates"), api("my_refunds")]) : [[], [], []];
+  const unpaid = pays.filter((p) => ["awaiting_receipt", "rejected"].includes(p.status));
   const ct = S.contacts || {};
   // без имени сверху «Гость» (после первой покупки «Резидент»); @ник виден в строке Telegram
   const nm = [S.me.first_name, S.me.last_name].filter(Boolean).join(" ");
@@ -992,7 +1063,8 @@ async function renderMe() {
        <button class="btn sm ghost" id="eml" style="margin-top:8px">${ct.email_verified ? "Изменить почту" : "Подтвердить почту"}</button>`
     : `<div class="row between"><span class="muted">Не указана</span><button class="btn sm" id="eml">Добавить</button></div>`;
   const tgRow = S.me.tg_id
-    ? `<div class="row between"><b>${S.me.username ? "@" + esc(S.me.username) : "Привязан"}</b><span class="chip ok">подтверждён</span></div>`
+    ? `<div class="row between"><b>${S.me.username ? "@" + esc(S.me.username) : "Привязан"}</b><span class="chip ok">подтверждён</span></div>
+       <button class="btn sm ghost" id="tgl" style="margin-top:8px">Изменить Telegram</button>`
     : `<div class="row between"><span class="muted">Не привязан</span><button class="btn sm" id="tgl">Привязать</button></div>`;
   $app.innerHTML = `<h1 style="margin-bottom:2px">${esc(shown)}</h1>
     <button class="pen" id="nm" aria-label="Изменить имя" title="Изменить имя">${svg(ICON.pen).replace('width="26" height="26"', 'width="16" height="16"')}</button>
@@ -1007,9 +1079,9 @@ async function renderMe() {
       <label>Почта</label>${emailRow}
     </div>
     ${inTg() ? "" : `<button class="btn ghost" id="lout">Выйти</button>`}
-    ${buyer ? `<h2>История покупок</h2>` : ""}${pays.map((p) => `<div class="card"><div class="row between"><span>${p.title ? esc(p.title) : PURPOSE[p.purpose]}</span>${chip(p.status)}</div>
-      ${["awaiting_receipt", "rejected"].includes(p.status) ? payBlock(p) : `<p class="small muted">${money(p.amount)} · ${fdt(p.created_at)}</p>`}</div>`).join("") || (buyer ? `<p class="muted">Покупок пока не было</p>` : "")}
-    ${certs.length ? `<h2>Мои сертификаты</h2>` + certs.map((c) => `<div class="card"><div class="row between"><b>${money(c.value)}</b>${chip(c.status)}</div>${c.code ? `<p>Код: <code>${esc(c.code)}</code></p>` : ""}${c.recipient_name ? `<p class="small muted">Для: ${esc(c.recipient_name)}</p>` : ""}${c.code && c.status === "active" ? `<button class="btn sm" data-myqr="${c.id}">QR и ссылка для получателя</button>` : ""}</div>`).join("") : ""}
+    ${buyer && unpaid.length ? `<h2>Ждут оплаты</h2>${unpaid.map((p) => `<div class="card"><div class="row between"><span>${p.title ? esc(p.title) : PURPOSE[p.purpose]}</span>${chip(p.status)}</div>${payBlock(p)}</div>`).join("")}` : ""}
+    ${buyer ? `<button class="btn" id="hist">История покупок</button>` : ""}
+    ${certs.length ? `<h2>Мои сертификаты</h2><div id="certbox"></div>` : ""}
     ${buyer ? `<h2>Документы</h2><button class="btn ghost" id="offer">Публичная оферта</button><button class="btn ghost" id="certuse">Активировать сертификат по коду</button>` : ""}`;
   bindPay($app);
   q($app, "#nm").onclick = nameSheet;
@@ -1019,10 +1091,11 @@ async function renderMe() {
   };
   const eb = q($app, "#eml"); if (eb) eb.onclick = emailSheet;
   const tb = q($app, "#tgl"); if (tb) tb.onclick = tgSheet;
+  const hb = q($app, "#hist"); if (hb) hb.onclick = historySheet;
+  if (q($app, "#certbox")) drawCerts(certs);
   const lo = q($app, "#lout"); if (lo) lo.onclick = async () => { try { await api("auth_logout"); } catch (_) {} setSession(""); location.reload(); };
   const sw = q($app, "#sw"); if (sw) sw.onclick = rolePicker;
   const cu = q($app, "#certuse"); if (cu) cu.onclick = certRedeem;
-  $app.querySelectorAll("[data-myqr]").forEach((b) => b.onclick = () => certShareSheet(certs.find((x) => x.id === b.dataset.myqr)));
   $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = async () => { await run(() => api("refund_confirm", { id: b.dataset.rc }), "Спасибо! Возврат закрыт"); renderMe(); });
   if (q($app, "#offer")) q($app, "#offer").onclick = () => sheet(`<h2>Оферта</h2><div class="pre small">${esc(S.settings.offer.text)}</div>`);
 }
@@ -1089,7 +1162,10 @@ document.addEventListener("visibilitychange", async () => {
     const [me, info] = await Promise.all([api("me"), api("info")]);
     S.me = me.user; S.teacher = me.teacher; S.settings = me.settings; S.contacts = me.contacts || {}; S.info = info;
     const rs = myRoles();
-    if (rs.length > 1) rolePicker(); else startRole(rs[0]);
+    const go = new URLSearchParams(location.search).get("go");
+    const staffRole = go ? rs.find((r) => ["owner", "admin"].includes(r)) : null; // ссылка из уведомления открывает панель сразу, без выбора роли
+    if (staffRole) startRole(staffRole); else if (rs.length > 1) rolePicker(); else startRole(rs[0]);
+    if (staffRole) openGo(go);
     const sp = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
     const certCode = new URLSearchParams(location.search).get("cert") || (sp.startsWith("cert_") ? sp.slice(5) : "");
     if (certCode) certViewSheet(certCode);

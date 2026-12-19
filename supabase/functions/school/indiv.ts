@@ -31,7 +31,7 @@ export async function finishRequest(r: any, why: "timeout" | "declined") {
   }
   const t = await topicName(r.topic_id);
   await db.from("leads").insert({ user_id: r.student_id, type: "weekend_lesson", name: uname(st), phone: st?.phone ?? null, preferences: `Запрос индива: ${why === "declined" ? "все преподаватели отказались" : "никто не взял вовремя"}. Тема: ${t ?? "любая"}. Время: ${when}.` });
-  await notifyStaff(`🕓 Индив без преподавателя: ${esc(uname(st))}${st?.username ? " @" + esc(st.username) : ""}\n${esc(when)}${t ? "\nТема: " + esc(t) : ""}\nЗаявка в «Индивы → Новые заявки».`);
+  await notifyStaff(`🕓 Индив без преподавателя: ${esc(uname(st))}${st?.username ? " @" + esc(st.username) : ""}\n${esc(when)}${t ? "\nТема: " + esc(t) : ""}\nЗаявка в «Индивы → Новые заявки».`, "indiv", "adm:indiv:new");
   await notifyUser(r.student_id, `🕓 Пока никто из преподавателей не подтвердил урок (${esc(when)}). Менеджер подберёт время и напишет вам.`);
 }
 

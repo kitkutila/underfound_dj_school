@@ -88,7 +88,7 @@ export async function handleCron(req: Request): Promise<Response> {
   if (l.hour === 9 && l.minute < 5) {
     const { count: pend } = await db.from("payments").select("id", { count: "exact", head: true }).eq("status", "pending");
     const { count: leads } = await db.from("leads").select("id", { count: "exact", head: true }).eq("status", "new");
-    if ((pend ?? 0) + (leads ?? 0) > 0) await notifyStaff(`☀️ Доброе утро! Чеков на проверке: ${pend ?? 0}, новых заявок: ${leads ?? 0}.`);
+    if ((pend ?? 0) + (leads ?? 0) > 0) await notifyStaff(`☀️ Доброе утро! Чеков на проверке: ${pend ?? 0}, новых заявок: ${leads ?? 0}.`, "digest", "adm:home");
   }
   return json({ ok: true, ...log });
 }

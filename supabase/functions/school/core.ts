@@ -102,9 +102,34 @@ export async function notifyTg(tgId: number, text: string, withAppButton = true,
   await tgApi("sendMessage", body);
 }
 
-export async function notifyStaff(text: string) {
-  const { data } = await db.from("users").select("tg_id,roles").overlaps("roles", ["admin", "owner"]);
-  for (const u of data ?? []) if (u.tg_id) await notifyTg(u.tg_id, text);
+/** События, о которых уведомляют админов и фаундера: у каждого человека их можно выключить (Настройки → Уведомления) */
+export const NOTIFY_EVENTS: Record<string, string> = {
+  receipt: "Новые чеки на проверку", lead: "Новые заявки и записи из приложения", rental: "Аренда: запросы, отмены, переносы", rating: "Оценки аренды",
+  indiv: "Индивы: без преподавателя, отмены", cert: "Сертификаты", order: "Заказы товаров", refund: "Возвраты",
+  equipment: "Оборудование и замечания при приёмке", system: "Дубли профилей и привязка Telegram", digest: "Утренняя сводка",
+};
+/** event — тип события для настроек; go — куда открыть приложение по кнопке (pay:<id> или adm:<раздел>[:<подраздел>]) */
+/** Файл в личный чат с ботом (в Telegram Mini App файлы напрямую не скачиваются) */
+export async function tgSendDocument(chatId: number, filename: string, content: string, caption: string): Promise<boolean> {
+  if (!BOT_TOKEN) return false;
+  try {
+    const fd = new FormData();
+    fd.append("chat_id", String(chatId)); fd.append("caption", caption);
+    fd.append("document", new Blob([content], { type: "text/csv" }), filename);
+    const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendDocument`, { method: "POST", body: fd });
+    return r.ok;
+  } catch (_) { return false; }
+}
+
+export async function notifyStaff(text: string, event?: string, go?: string) {
+  const { data } = await db.from("users").select("id,tg_id,roles").overlaps("roles", ["admin", "owner"]);
+  const s = event ? await getSettings() : {};
+  const off: Record<string, string[]> = s.notify?.off ?? {};
+  for (const u of data ?? []) {
+    if (!u.tg_id) continue;
+    if (event && (off[u.id] ?? []).includes(event)) continue;
+    await notifyTg(u.tg_id, text, true, go ? "go=" + encodeURIComponent(go) : "");
+  }
 }
 
 export function esc(s: unknown): string {

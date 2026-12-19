@@ -38,9 +38,8 @@ export const profileActions: Record<string, (c: C) => Promise<unknown>> = {
     if (r.status !== "ok") fail("Не удалось подтвердить почту");
     return { ok: true, email: r.email, merged: !!r.merged };
   },
-  // Личная ссылка на бота: после /start Telegram привязывается к этому профилю (bot.ts → link_telegram)
+  // Личная ссылка на бота: после /start Telegram привязывается к этому профилю или заменяет прежний (bot.ts → relink_telegram)
   async profile_tg_link({ user, s }) {
-    if (user.tg_id) fail("Telegram уже привязан");
     let code = user.link_code;
     if (!code) {
       code = crypto.randomUUID().replaceAll("-", "").slice(0, 16);

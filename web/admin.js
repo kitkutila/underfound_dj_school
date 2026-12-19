@@ -87,12 +87,13 @@ function payActions(p) {
     <div class="row wrap" style="margin-top:6px">${p.receipt_path ? `<button class="btn sm" data-prc="${p.id}">Открыть чек</button>` : ""}
     ${act ? `<button class="btn sm primary" data-pok="${p.id}">${p.receipt_path ? "Подтвердить" : "Оплачено (без чека)"}</button>${p.status !== "rejected" ? `<button class="btn sm danger" data-pno="${p.id}">Отклонить</button>` : ""}<button class="btn sm ghost" data-prp="${p.id}">${p.receipt_path ? "Заменить чек" : "Прикрепить чек"}</button><button class="btn sm danger" data-pdl="${p.id}" data-pp="${p.purpose}" data-pa="${p.amount}">Удалить заявку</button>` : ""}</div></div>`;
 }
-function bindPayActions(root) {
+function bindPayActions(root, after) {
+  const done = after || renderAdmin;
   root.querySelectorAll("[data-prc]").forEach((b) => b.onclick = async () => { const r = await run(() => api("payment_receipt_url", { id: b.dataset.prc })); if (r) openUrl(r.url); });
   root.querySelectorAll("[data-prp]").forEach((b) => b.onclick = async () => {
     const f = await pickFile(); if (!f) return;
     toast("Загружаем чек…");
-    await run(() => api("payment_admin_replace", { id: b.dataset.prp, file: f.data, mime: f.mime }), "Чек заменён, платёж на проверке"); renderAdmin();
+    await run(() => api("payment_admin_replace", { id: b.dataset.prp, file: f.data, mime: f.mime }), "Чек заменён, платёж на проверке"); done();
   });
   root.querySelectorAll("[data-pdl]").forEach((b) => b.onclick = () => sheet(`<h2>Удалить заявку?</h2>
     <p>${esc(PURPOSE[b.dataset.pp] || "Платёж")} · <b>${money(b.dataset.pa)}</b></p>
@@ -100,12 +101,39 @@ function bindPayActions(root) {
     <label>Причина (увидит клиент, необязательно)</label><input id="r">
     <button class="btn danger" id="go">Удалить заявку</button><button class="btn ghost" id="no">Отмена</button>`, (el) => {
     q(el, "#no").onclick = closeSheet;
-    q(el, "#go").onclick = async () => { await run(() => api("payment_delete", { id: b.dataset.pdl, reason: val(el, "#r") }), "Заявка удалена"); closeSheet(); renderAdmin(); };
+    q(el, "#go").onclick = async () => { await run(() => api("payment_delete", { id: b.dataset.pdl, reason: val(el, "#r") }), "Заявка удалена"); closeSheet(); done(); };
   }));
-  root.querySelectorAll("[data-pok]").forEach((b) => b.onclick = async () => { await run(() => api("payment_review", { id: b.dataset.pok, approve: true }), "Подтверждено"); renderAdmin(); });
+  root.querySelectorAll("[data-pok]").forEach((b) => b.onclick = async () => { await run(() => api("payment_review", { id: b.dataset.pok, approve: true }), "Подтверждено"); done(); });
   root.querySelectorAll("[data-pno]").forEach((b) => b.onclick = () => sheet(`<h2>Отклонить чек</h2><label>Причина (увидит клиент)</label><input id="r" value="Сумма или получатель не совпадают"><button class="btn danger" id="go">Отклонить</button>`, (el) => {
-    q(el, "#go").onclick = async () => { await run(() => api("payment_review", { id: b.dataset.pno, approve: false, reason: val(el, "#r") }), "Отклонено"); closeSheet(); renderAdmin(); };
+    q(el, "#go").onclick = async () => { await run(() => api("payment_review", { id: b.dataset.pno, approve: false, reason: val(el, "#r") }), "Отклонено"); closeSheet(); done(); };
   }));
+}
+
+
+// Карточка платежа: открывается из уведомления «Новый чек» — что куплено, кто, чек и кнопки решения
+async function paymentSheet(id) {
+  sheet(`<p class="muted">Загрузка…</p>`);
+  let d;
+  try { d = await api("payment_card", { id }); }
+  catch (e) { sheet(`<h2>Платёж</h2><p>${esc(e.message)}</p><button class="btn ghost" id="x">Понятно</button>`, (el) => q(el, "#x").onclick = closeSheet); return; }
+  const p = d.payment, u = p.user;
+  sheet(`<h2>${PURPOSE[p.purpose] || "Платёж"} · ${money(p.amount)}</h2>
+    <p>${esc(uname(u))}${ulink(u)}${u && u.phone ? " · " + esc(u.phone) : ""}</p>
+    ${d.lines.map((l) => `<p class="small">${esc(l)}</p>`).join("")}
+    <p class="small muted">${fdt(p.created_at)}</p>
+    ${d.receipt_is_image && d.receipt_url ? `<img class="rcpt" src="${esc(d.receipt_url)}" alt="Чек">` : ""}
+    ${payActions(p)}
+    <button class="btn ghost" id="x">Закрыть</button>`, (el) => {
+    bindPayActions(el, () => { closeSheet(); if (S.tab === "admin") renderAdmin(); });
+    q(el, "#x").onclick = closeSheet;
+  });
+}
+// Переход из уведомления: pay:<id> — карточка платежа, adm:<раздел>[:<подраздел>] — раздел панели
+function openGo(go) {
+  const [kind, a, b] = String(go || "").split(":");
+  if (kind === "pay" && a) return paymentSheet(a);
+  const g = kind === "adm" && a ? gDef(a) : null;
+  if (g) { S.tab = "admin"; adminGo(a, b && g.subs.some((x) => x[0] === b) ? b : undefined); }
 }
 
 // ---------- заявки ----------

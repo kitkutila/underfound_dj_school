@@ -31,13 +31,15 @@ export async function handleBot(req: Request): Promise<Response> {
   // Личная ссылка привязки: t.me/<bot>?start=link_CODE. Проверяем до создания пользователя, чтобы не появился дубль.
   const lm = /^\/start\s+link_([A-Za-z0-9]+)/.exec(msg.text ?? "");
   if (lm) {
-    const { data: r } = await db.rpc("link_telegram", {
+    const { data: r } = await db.rpc("relink_telegram", {
       p_code: lm[1], p_tg: msg.from.id, p_username: msg.from.username ?? null,
       p_first: msg.from.first_name ?? null, p_last: msg.from.last_name ?? null,
     });
     const st = r?.status;
-    if (st !== "linked" && st !== "already") await upsertTgUser(msg.from);
-    const lt = st === "linked"
+    if (st !== "linked" && st !== "changed" && st !== "already") await upsertTgUser(msg.from);
+    const lt = st === "changed"
+      ? `✅ Готово! Профиль в <b>${name}</b> теперь привязан к этому Telegram. Прежний аккаунт отвязан.`
+      : st === "linked"
       ? `✅ Готово${r.first_name ? ", " + esc(r.first_name) : ""}! Telegram привязан к вашему профилю в <b>${name}</b>. Расписание, оплаты и напоминания теперь здесь 👇`
       : st === "already" ? "Этот Telegram уже привязан к вашему профилю 👇"
       : "Ссылка недействительна или уже использована, либо профили нельзя объединить автоматически. Напишите менеджеру — поможем.";
@@ -45,7 +47,7 @@ export async function handleBot(req: Request): Promise<Response> {
       chat_id: msg.chat.id, text: lt, parse_mode: "HTML",
       reply_markup: appUrl ? { inline_keyboard: [[{ text: `Открыть ${name}`, web_app: { url: appUrl } }]] } : undefined,
     });
-    if (st === "linked") await notifyStaff(`🔗 ${esc(r.first_name ?? "Человек")} привязал Telegram к своей карточке${r.merged ? " (профили объединены)" : ""}.`);
+    if (st === "linked" || st === "changed") await notifyStaff(`🔗 ${esc(r.first_name ?? "Человек")} ${st === "changed" ? "сменил Telegram" : "привязал Telegram"} у своей карточки${r.merged ? " (профили объединены)" : ""}.`, "system");
     return json({ ok: true });
   }
   const me = await upsertTgUser(msg.from);

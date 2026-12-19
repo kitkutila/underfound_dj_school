@@ -105,7 +105,7 @@ export function makeSelfSub(H: any) {
       const r: any = await H.actions.subscription_create({ user: admin, s, p: { student_id: user.id, teacher_id: c.teacher_id, kind: trial ? "trial" : "subscription", day_pair: c.day_pair, start_date: c.start_date, date: c.start_date, start_hour: c.hour } });
       const holdUntil = new Date(Date.now() + proposalCfg(s).hold_minutes * 60_000).toISOString();
       await db.from("lessons").update({ status: "hold", hold_expires_at: holdUntil }).eq("subscription_id", r.subscription.id).eq("status", "scheduled");
-      await notifyStaff(`🆕 Запись из приложения (${trial ? "пробный урок" : "абонемент"}): <b>${esc([user.first_name, user.last_name].filter(Boolean).join(" ") || (user.username ? "@" + user.username : "Гость"))}</b>\nПреподаватель: ${esc(c.teacher)} · ${c.day_pair === "mon_wed" ? "Пн+Ср" : "Вт+Чт"} ${c.hour}:00\nСтарт: ${fmtDateTime(localToUtc(c.start_date, c.hour))}\nВремя закреплено до оплаты; чек придёт на проверку.`);
+      await notifyStaff(`🆕 Запись из приложения (${trial ? "пробный урок" : "абонемент"}): <b>${esc([user.first_name, user.last_name].filter(Boolean).join(" ") || (user.username ? "@" + user.username : "Гость"))}</b>\nПреподаватель: ${esc(c.teacher)} · ${c.day_pair === "mon_wed" ? "Пн+Ср" : "Вт+Чт"} ${c.hour}:00\nСтарт: ${fmtDateTime(localToUtc(c.start_date, c.hour))}\nВремя закреплено до оплаты; чек придёт на проверку.`, "lead", r.payment ? `pay:${r.payment.id}` : "adm:course");
       return { subscription: r.subscription, payment: r.payment, hold_until: holdUntil };
     },
   };

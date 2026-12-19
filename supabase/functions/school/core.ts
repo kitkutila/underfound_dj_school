@@ -14,6 +14,7 @@ export const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "content-type, x-init-data, x-session, authorization, apikey, x-client-info",
   "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+  "Access-Control-Max-Age": "86400", // браузер запоминает ответ на предзапрос и не делает его перед каждым нажатием
 };
 
 export function json(data: unknown, status = 200) {
@@ -62,11 +63,16 @@ export function fmtDateTime(iso: string | Date): string {
 }
 
 // ---------- Настройки ----------
+// Настройки читаются на каждый запрос, поэтому держим копию в памяти на 20 секунд (после своей записи сбрасываем сразу)
+let settingsCache: { at: number; value: Record<string, any> } | null = null;
+export function dropSettingsCache() { settingsCache = null; }
 export async function getSettings(): Promise<Record<string, any>> {
+  if (settingsCache && Date.now() - settingsCache.at < 20_000) return settingsCache.value;
   const { data, error } = await db.from("settings").select("key,value");
   if (error) throw error;
   const out: Record<string, any> = {};
   for (const r of data ?? []) out[r.key] = r.value;
+  settingsCache = { at: Date.now(), value: out };
   return out;
 }
 

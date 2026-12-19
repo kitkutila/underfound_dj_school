@@ -98,3 +98,9 @@ details.card > summary::after { content: " ▾"; color: var(--muted); } details.
 .opts button { border: 1px solid var(--line); background: var(--card); color: var(--muted); border-radius: 999px; padding: 7px 13px; font: 600 13px Inter; cursor: pointer; }
 .opts button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
 .rcpt { display: block; width: 100%; max-height: 50vh; object-fit: contain; border-radius: 12px; margin: 8px 0; background: var(--card2); }
+
+/* индикатор ожидания ответа сервера */
+html.busy::after { content: ""; position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 100; opacity: 0; background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat; background-size: 40% 100%; animation: busy-run 1s linear infinite, busy-show .01s .2s forwards; }
+@keyframes busy-run { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+@keyframes busy-show { to { opacity: 1; } }
+.btn:active { transform: scale(.98); opacity: .85; }

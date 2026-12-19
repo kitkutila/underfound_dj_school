@@ -83,6 +83,11 @@ export function makeSelfSub(H: any) {
         catalog: { levels: LEVELS, setups: SETUP_KINDS },
         count: matching.length,
         pick: pick && { teacher_id: pick.teacher_id, teacher: pick.teacher, setup: pick.setup, setup_kind: pick.setup_kind, day_pair: pick.day_pair, hour: pick.hour, start_date: pick.start_date, dates: H.pairDates(pick.day_pair, pick.start_date, n).map((d: string) => localToUtc(d, pick.hour).toISOString()) },
+        // Готовые предложения: ближайшие по дате старта (у каждого — своё время, преподаватель и даты)
+        offers: [...matching].sort((a, b) => a.start_date.localeCompare(b.start_date) || a.load - b.load || a.hour - b.hour).slice(0, 8).map((c) => {
+          const ds: string[] = H.pairDates(c.day_pair, c.start_date, n);
+          return { teacher_id: c.teacher_id, teacher: c.teacher, setup: c.setup, day_pair: c.day_pair, hour: c.hour, start_date: c.start_date, first: ds[0], last: ds[ds.length - 1], lessons: n };
+        }),
         amount: H.price(s, trial ? "trial" : "subscription"),
         slot_minutes: s.schedule.slot_minutes, lessons: n,
       };

@@ -1,5 +1,5 @@
 // Telegram-бот UNDERFOUND: /start, кнопка приложения, первичная настройка вебхука
-import { BOT_TOKEN, cors, db, esc, getSettings, json, notifyStaff, sha256Hex, tgApi, upsertTgUser } from "./core.ts";
+import { BOT_TOKEN, cors, db, dropSettingsCache, esc, getSettings, json, notifyStaff, sha256Hex, tgApi, upsertTgUser } from "./core.ts";
 
 async function webhookSecret() {
   return (await sha256Hex(new TextEncoder().encode("uf-webhook:" + BOT_TOKEN))).slice(0, 48);
@@ -19,7 +19,7 @@ export async function handleBot(req: Request): Promise<Response> {
     const r2 = appUrl ? await tgApi("setChatMenuButton", { menu_button: { type: "web_app", text: "UNDERFOUND", web_app: { url: appUrl } } }) : null;
     const r3 = await tgApi("setMyCommands", { commands: [{ command: "start", description: "Открыть школу UNDERFOUND" }] });
     const me = await tgApi("getMe", {});
-    if (me?.result?.username) await db.from("settings").update({ value: { ...(s.internal ?? {}), bot_username: me.result.username } }).eq("key", "internal");
+    if (me?.result?.username) await db.from("settings").update({ value: { ...(s.internal ?? {}), bot_username: me.result.username } }).eq("key", "internal"); dropSettingsCache();
     return json({ webhook: r1, menu: r2, commands: r3, bot: me?.result?.username });
   }
 

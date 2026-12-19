@@ -1,5 +1,6 @@
 /* UNDERFOUND — Telegram Mini App школы диджеинга */
-const API = "https://tnqforeahuidxgbuexfs.supabase.co/functions/v1/school";
+// Функция запускается рядом с базой (Сингапур): по умолчанию её выбирают ближе к человеку (Франкфурт), и каждый запрос к базе идёт через полмира
+const API = "https://tnqforeahuidxgbuexfs.supabase.co/functions/v1/school?forceFunctionRegion=ap-southeast-1";
 const tg = window.Telegram && window.Telegram.WebApp;
 const S = { me: null, teacher: null, settings: null, info: null, tab: "home", sub: {} };
 const $app = document.getElementById("app");
@@ -46,10 +47,15 @@ const SESSION_KEY = "uf_session";
 const inTg = () => !!(tg && tg.initData);
 const getSession = () => { try { return localStorage.getItem(SESSION_KEY) || ""; } catch (_) { return ""; } };
 const setSession = (t) => { try { if (t) localStorage.setItem(SESSION_KEY, t); else localStorage.removeItem(SESSION_KEY); } catch (_) {} };
+// тонкая полоса вверху, пока ждём ответ сервера (появляется, если ответ дольше 0,2 с)
+let inflight = 0;
+function busy(d) { inflight = Math.max(0, inflight + d); document.documentElement.classList.toggle("busy", inflight > 0); }
 async function api(action, params = {}) {
   const headers = { "content-type": "application/json" };
   if (inTg()) headers["x-init-data"] = tg.initData; else if (getSession()) headers["x-session"] = getSession();
-  const r = await fetch(API, { method: "POST", headers, body: JSON.stringify({ action, params }) });
+  busy(1);
+  let r;
+  try { r = await fetch(API, { method: "POST", headers, body: JSON.stringify({ action, params }) }); } finally { busy(-1); }
   // сессия в браузере истекла — возвращаем на экран входа
   if (r.status === 401 && !inTg() && getSession() && !action.startsWith("auth_")) { setSession(""); location.reload(); }
   const j = await r.json().catch(() => ({ ok: false, error: "Сервер недоступен" }));

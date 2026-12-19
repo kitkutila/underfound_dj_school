@@ -1,6 +1,6 @@
 // UNDERFOUND API: один эндпоинт, действия по ролям. Авторизация — подпись Telegram initData.
 import { NOTIFY_EVENTS, tgSendDocument,
-  addDays, cors, db, esc, fail, fmtDateTime, getSettings, HttpError, json, local, localToUtc,
+  addDays, cors, db, dropSettingsCache, esc, fail, fmtDateTime, getSettings, HttpError, json, local, localToUtc,
   notifyStaff, notifyUser, sha256Hex, upsertTgUser, verifyInitData, weekdayOf,
 } from "./core.ts";
 import { handleBot } from "./bot.ts";
@@ -1201,7 +1201,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data: target } = await db.from("users").select("id,roles").eq("id", uid).maybeSingle();
     if (!target || !target.roles.some((r: string) => ["admin", "owner"].includes(r))) fail("Уведомления настраиваются для администраторов и фаундера");
     const offList = (Array.isArray(p.off) ? p.off : []).map(String).filter((k: string) => k in NOTIFY_EVENTS);
-    await db.from("settings").upsert({ key: "notify", value: { off: { ...(s.notify?.off ?? {}), [uid]: offList } } });
+    await db.from("settings").upsert({ key: "notify", value: { off: { ...(s.notify?.off ?? {}), [uid]: offList } } }); dropSettingsCache();
     return { ok: true };
   },
   async equipment_list({ user }) {
@@ -1279,7 +1279,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
         ? { first_minutes: n(value?.first_minutes, 15, 1, 120), total_minutes: n(value?.total_minutes, 180, 15, 1440), first_count: n(value?.first_count, 2, 1, 20), min_lead_hours: n(value?.min_lead_hours, 4, 0, 72), window_days: n(value?.window_days, 21, 1, 90), max_slots: n(value?.max_slots, 5, 1, 10), max_open: n(value?.max_open, 3, 1, 10), fair_days: n(value?.fair_days, 30, 7, 365) }
         : { hold_minutes: n(value?.hold_minutes, 120, 15, 2880), extend_minutes: n(value?.extend_minutes, 120, 15, 2880), remind_before_minutes: n(value?.remind_before_minutes, 15, 5, 240) };
     }
-    await db.from("settings").upsert({ key: p.key, value }); return { ok: true };
+    await db.from("settings").upsert({ key: p.key, value }); dropSettingsCache(); return { ok: true };
   },
 };
 

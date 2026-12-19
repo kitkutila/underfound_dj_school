@@ -3,14 +3,14 @@
 const SUB_DAYS = { mon_wed: "Пн–Ср", tue_thu: "Вт–Чт" };
 
 // Окно «Записаться через менеджера»: выбор WhatsApp или Telegram, текст сообщения подставляется
-function managerSheet(ctx) {
+function managerSheet(ctx, fullText) {
   const links = contactLinks((S.settings && S.settings.school) || {}).filter((x) => x[3]);
   const nm = uname(S.me);
-  const text = `Здравствуйте! Хочу записаться: ${ctx}.` + (nm && nm !== "Без имени" && nm !== "—" ? ` Меня зовут ${nm}.` : "");
+  const text = fullText || `Здравствуйте! Хочу записаться: ${ctx}.` + (nm && nm !== "Без имени" && nm !== "—" ? ` Меня зовут ${nm}.` : "");
   const withText = (u) => u + (u.includes("?") ? "&" : "?") + "text=" + encodeURIComponent(text);
   const by = Object.fromEntries(links.map((x) => [x[0], x[2]]));
-  sheet(`<h2>Записаться через менеджера</h2>
-    <p class="small muted">Напишите менеджеру — подберёт время, пришлёт смету и ссылку на оплату.</p>
+  sheet(`<h2>${fullText ? "Написать администратору" : "Записаться через менеджера"}</h2>
+    <p class="small muted">${fullText ? "Опишите ситуацию — администратор проверит оплату." : "Напишите менеджеру — подберёт время, пришлёт смету и ссылку на оплату."}</p>
     ${by.wa ? `<button class="btn primary" data-open="${esc(withText(by.wa))}">Написать в WhatsApp</button>` : ""}
     ${by.tg ? `<button class="btn ${by.wa ? "" : "primary"}" data-open="${esc(withText(by.tg))}">Написать в Telegram</button>` : ""}
     ${links.length ? "" : `<p class="muted">Контакты менеджера пока не указаны. Попробуйте позже.</p>`}

@@ -77,6 +77,7 @@ const monthShift = (ym, n) => { const [y, m] = ym.split("-").map(Number); return
 const monthName = (ym) => { const [y, m] = ym.split("-").map(Number); return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString("ru-RU", { month: "long", year: "numeric" }); };
 const openUrl = (u) => { if (u) { if (tg) tg.openLink(u); else window.open(u); } };
 
+const PAY_UNDO = { certificate: "Сертификат будет отменён.", rental: "Бронь студии будет отменена, время освободится.", subscription: "Абонемент и все его уроки будут отменены.", trial: "Пробный урок будет отменён.", weekend_lesson: "Урок будет отменён, время освободится.", transfer_fee: "Перенос отменится, урок вернётся на прежнее время.", product: "Заказ будет закрыт." };
 function payActions(p) {
   if (!p) return `<p class="small muted">Платежа нет — бесплатно или по сертификату.</p>`;
   const act = ["pending", "awaiting_receipt", "rejected"].includes(p.status);
@@ -84,10 +85,23 @@ function payActions(p) {
     ${p.reject_reason && p.status === "rejected" ? `<p class="small" style="color:var(--danger)">Причина отказа: ${esc(p.reject_reason)}</p>` : ""}
     ${p.status === "awaiting_receipt" ? `<p class="small muted">Ждём чек от клиента.</p>` : ""}
     <div class="row wrap" style="margin-top:6px">${p.receipt_path ? `<button class="btn sm" data-prc="${p.id}">Открыть чек</button>` : ""}
-    ${act ? `<button class="btn sm primary" data-pok="${p.id}">${p.receipt_path ? "Подтвердить" : "Оплачено (без чека)"}</button><button class="btn sm danger" data-pno="${p.id}">Отклонить</button>` : ""}</div></div>`;
+    ${act ? `<button class="btn sm primary" data-pok="${p.id}">${p.receipt_path ? "Подтвердить" : "Оплачено (без чека)"}</button>${p.status !== "rejected" ? `<button class="btn sm danger" data-pno="${p.id}">Отклонить</button>` : ""}<button class="btn sm ghost" data-prp="${p.id}">${p.receipt_path ? "Заменить чек" : "Прикрепить чек"}</button><button class="btn sm danger" data-pdl="${p.id}" data-pp="${p.purpose}" data-pa="${p.amount}">Удалить заявку</button>` : ""}</div></div>`;
 }
 function bindPayActions(root) {
   root.querySelectorAll("[data-prc]").forEach((b) => b.onclick = async () => { const r = await run(() => api("payment_receipt_url", { id: b.dataset.prc })); if (r) openUrl(r.url); });
+  root.querySelectorAll("[data-prp]").forEach((b) => b.onclick = async () => {
+    const f = await pickFile(); if (!f) return;
+    toast("Загружаем чек…");
+    await run(() => api("payment_admin_replace", { id: b.dataset.prp, file: f.data, mime: f.mime }), "Чек заменён, платёж на проверке"); renderAdmin();
+  });
+  root.querySelectorAll("[data-pdl]").forEach((b) => b.onclick = () => sheet(`<h2>Удалить заявку?</h2>
+    <p>${esc(PURPOSE[b.dataset.pp] || "Платёж")} · <b>${money(b.dataset.pa)}</b></p>
+    <p class="small muted">${esc(PAY_UNDO[b.dataset.pp] || "")} Клиент получит уведомление. Это действие нельзя отменить.</p>
+    <label>Причина (увидит клиент, необязательно)</label><input id="r">
+    <button class="btn danger" id="go">Удалить заявку</button><button class="btn ghost" id="no">Отмена</button>`, (el) => {
+    q(el, "#no").onclick = closeSheet;
+    q(el, "#go").onclick = async () => { await run(() => api("payment_delete", { id: b.dataset.pdl, reason: val(el, "#r") }), "Заявка удалена"); closeSheet(); renderAdmin(); };
+  }));
   root.querySelectorAll("[data-pok]").forEach((b) => b.onclick = async () => { await run(() => api("payment_review", { id: b.dataset.pok, approve: true }), "Подтверждено"); renderAdmin(); });
   root.querySelectorAll("[data-pno]").forEach((b) => b.onclick = () => sheet(`<h2>Отклонить чек</h2><label>Причина (увидит клиент)</label><input id="r" value="Сумма или получатель не совпадают"><button class="btn danger" id="go">Отклонить</button>`, (el) => {
     q(el, "#go").onclick = async () => { await run(() => api("payment_review", { id: b.dataset.pno, approve: false, reason: val(el, "#r") }), "Отклонено"); closeSheet(); renderAdmin(); };

@@ -84,7 +84,7 @@ function productForm(x, category) {
   });
 }
 async function stockProducts(box, category) {
-  const [items, pays] = await Promise.all([api("products_admin", { category }), api("payments_list", { purpose: "product", statuses: ["pending", "awaiting_receipt"] })]);
+  const [items, pays] = await Promise.all([api("products_admin", { category }), api("payments_list", { purpose: "product", statuses: ["pending", "awaiting_receipt", "rejected"] })]);
   const orders = pays.filter((p) => p.product && p.product.category === category);
   box.innerHTML = `<button class="btn primary" id="add">+ ${category === "merch" ? "Добавить мерч" : "Добавить товар"}</button>
     ${section("Заказы: проверить оплату", orders.map((p) => `<div class="card"><div class="row between"><b>${esc(p.product.title)}</b><span>${money(p.amount)}</span></div>

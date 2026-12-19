@@ -132,12 +132,14 @@ function payBlock(p) {
   return `<div class="card" style="background:var(--card2)">
     <div class="row between"><b>${money(p.amount)}</b>${chip(p.status)}</div>
     ${p.reject_reason && p.status === "rejected" ? `<p class="small" style="color:var(--danger)">Причина: ${esc(p.reject_reason)}</p>` : ""}
-    ${canUpload ? `<p class="small muted pre">${esc(S.settings.payment.details)}</p><button class="btn primary" data-upload="${p.id}">Загрузить чек</button>` : ""}
+    ${canUpload ? `<p class="small muted pre">${esc(S.settings.payment.details)}</p><button class="btn primary" data-upload="${p.id}">${p.status === "rejected" ? "Заменить чек" : "Загрузить чек"}</button>` : ""}
+    ${p.status === "rejected" ? `<button class="btn ghost" data-writeadmin="${p.id}" data-amt="${p.amount}">Написать администратору</button>` : ""}
     ${p.status === "pending" ? `<p class="small muted">Администратор проверит чек и пришлёт уведомление.</p>` : ""}
   </div>`;
 }
 function bindPay(root, after) {
   root.querySelectorAll("[data-upload]").forEach((b) => b.onclick = () => uploadReceipt(b.dataset.upload, after));
+  root.querySelectorAll("[data-writeadmin]").forEach((b) => b.onclick = () => managerSheet(`Мой чек на ${money(b.dataset.amt)} отклонён, помогите, пожалуйста`, `Здравствуйте! Мой чек на ${money(b.dataset.amt)} отклонён. Помогите, пожалуйста.`));
 }
 async function ensureOffer() {
   if ((S.me.offer_version || 0) >= S.settings.offer.version) return true;

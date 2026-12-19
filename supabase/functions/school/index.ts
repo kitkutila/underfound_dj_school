@@ -116,6 +116,12 @@ async function createPayment(userId: string, purpose: string, amount: number, re
   const { data, error } = await db.from("payments").insert({ user_id: userId, purpose, amount, ref_id: refId }).select("*").single();
   if (error) throw error; return data;
 }
+/** После загрузки чека бронь под этот платёж больше не истекает по таймеру */
+async function releaseHolds(pay: any) {
+  if (pay.purpose === "rental") await db.from("rentals").update({ status: "pending", hold_expires_at: null }).eq("id", pay.ref_id).in("status", ["hold"]);
+  if (pay.purpose === "transfer_fee" || pay.purpose === "weekend_lesson") await db.from("lessons").update({ hold_expires_at: null }).eq("id", pay.ref_id).eq("status", "hold");
+  if (pay.purpose === "subscription" || pay.purpose === "trial") await db.from("lessons").update({ hold_expires_at: null }).eq("subscription_id", pay.ref_id).eq("status", "hold");
+}
 const KIND_RU: Record<string, string> = { subscription: "абонемента", trial: "пробного урока", rental: "аренды студии", weekend_lesson: "урока", certificate: "сертификата", other: "покупки" };
 /** Отмена с возвратом: если деньги пришли или чек на проверке — создаём возврат. */
 async function refundForPayment(paymentId: string | null, kind: string, refId: string, amount: number | null, reason: string, by: string) {
@@ -290,10 +296,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const hash = await sha256Hex(bytes);
     const { data: dup } = await db.from("payments").select("id").eq("receipt_hash", hash).neq("id", pay.id).limit(1);
     await db.from("payments").update({ receipt_path: path, receipt_hash: hash, status: "pending", reject_reason: null }).eq("id", pay.id);
-    if (pay.purpose === "rental") await db.from("rentals").update({ status: "pending", hold_expires_at: null }).eq("id", pay.ref_id).in("status", ["hold"]);
-    if (pay.purpose === "transfer_fee" || pay.purpose === "weekend_lesson") await db.from("lessons").update({ hold_expires_at: null }).eq("id", pay.ref_id).eq("status", "hold");
-    // абонемент, записанный самостоятельно: после загрузки чека бронь больше не истекает
-    if (pay.purpose === "subscription" || pay.purpose === "trial") await db.from("lessons").update({ hold_expires_at: null }).eq("subscription_id", pay.ref_id).eq("status", "hold");
+    await releaseHolds(pay);
     const purposeRu: Record<string, string> = { trial: "пробный", subscription: "абонемент", transfer_fee: "доплата за перенос", rental: "аренда", certificate: "сертификат", weekend_lesson: "урок Пт–Вс" };
     await notifyStaff(`🧾 Новый чек на проверку: <b>${purposeRu[pay.purpose]}</b>, ${pay.amount.toLocaleString("ru-RU")} ₸\nОт: ${esc(uname(user))}${dup && dup.length ? "\n⚠️ Такой же файл чека уже присылали раньше!" : ""}`);
     return { ok: true, duplicate: !!(dup && dup.length) };
@@ -1024,6 +1027,53 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       msg += `\n🎁 Код сертификата: <code>${code}</code>\nДействует до ${exp.split("-").reverse().join(".")}.`;
     }
     await notifyUser(pay.user_id, msg);
+    return { ok: true };
+  },
+  // Админ: заменить файл чека (клиент прислал не тот или не смог загрузить) — платёж уходит на проверку
+  async payment_admin_replace({ user, p }) {
+    need(user, "admin", "owner");
+    const { data: pay } = await db.from("payments").select("*").eq("id", p.id).maybeSingle();
+    if (!pay) fail("Платёж не найден", 404);
+    if (!["awaiting_receipt", "pending", "rejected"].includes(pay!.status)) fail("Платёж уже обработан");
+    if (!p.file) fail("Выберите файл чека");
+    const path = `receipts/${pay!.id}/${Date.now()}.${extOf(p.mime)}`;
+    const bytes = await uploadFile(path, p.file, p.mime);
+    const hash = await sha256Hex(bytes);
+    await db.from("payments").update({ receipt_path: path, receipt_hash: hash, status: "pending", reject_reason: null }).eq("id", pay!.id);
+    await releaseHolds(pay);
+    await notifyUser(pay!.user_id, `🧾 Администратор прикрепил чек к вашему платежу на ${pay!.amount.toLocaleString("ru-RU")} ₸ — проверяем.`);
+    return { ok: true };
+  },
+  // Админ: удалить заявку (не подтверждённую) — откатывает связанную запись: сертификат, бронь, урок, абонемент
+  async payment_delete({ user, p }) {
+    need(user, "admin", "owner");
+    const { data: pay } = await db.from("payments").select("*").eq("id", p.id).maybeSingle();
+    if (!pay) fail("Платёж не найден", 404);
+    if (!["awaiting_receipt", "pending", "rejected"].includes(pay!.status)) fail("Подтверждённый или уже удалённый платёж так не удаляется — оформите отмену или возврат");
+    const reason = String(p.reason || "").trim().slice(0, 300);
+    const now = new Date().toISOString();
+    const rid = pay!.ref_id;
+    if (pay!.purpose === "certificate") await db.from("certificates").update({ status: "cancelled" }).eq("id", rid).eq("status", "pending");
+    else if (pay!.purpose === "rental") await db.from("rentals").update({ status: "cancelled", cancel_reason: reason || "Заявка удалена администратором", cancelled_at: now, cancelled_by: user.id }).eq("id", rid).in("status", ["hold", "pending"]);
+    else if (pay!.purpose === "subscription" || pay!.purpose === "trial") {
+      await db.from("subscriptions").update({ status: "cancelled", cancel_reason: reason || "Заявка удалена администратором", cancelled_at: now, cancelled_by: user.id }).eq("id", rid).eq("status", "pending_payment");
+      await db.from("lessons").update({ status: "cancelled" }).eq("subscription_id", rid).in("status", ["hold", "scheduled"]);
+    } else if (pay!.purpose === "weekend_lesson") await db.from("lessons").update({ status: "cancelled" }).eq("id", rid).in("status", ["hold", "scheduled"]);
+    else if (pay!.purpose === "transfer_fee") {
+      const { data: l } = await db.from("lessons").select("*").eq("id", rid).maybeSingle();
+      if (l && ["hold", "scheduled"].includes(l.status)) {
+        await db.from("lessons").update({ status: "cancelled" }).eq("id", l.id);
+        if (l.moved_from) {
+          await db.from("lessons").update({ status: "scheduled" }).eq("id", l.moved_from).eq("status", "moved");
+          if (l.subscription_id) {
+            const { data: sub } = await db.from("subscriptions").select("transfers_used").eq("id", l.subscription_id).single();
+            await db.from("subscriptions").update({ transfers_used: Math.max(0, (sub?.transfers_used ?? 1) - 1) }).eq("id", l.subscription_id);
+          }
+        }
+      }
+    }
+    await db.from("payments").update({ status: "cancelled", reject_reason: reason || null, reviewed_by: user.id, reviewed_at: now }).eq("id", pay!.id);
+    await notifyUser(pay!.user_id, `🗑 Заявка на ${pay!.amount.toLocaleString("ru-RU")} ₸ удалена администратором${reason ? `: ${esc(reason)}` : ""}.\nЕсли это ошибка — напишите администратору.`);
     return { ok: true };
   },
   async equipment_list({ user }) {

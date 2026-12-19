@@ -306,11 +306,16 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async lead_create({ user, p }) {
     if (!["trial", "waitlist", "weekend_lesson", "course", "rental"].includes(p.type)) fail("Неверный тип заявки");
     const phone = p.phone ? String(p.phone).trim().slice(0, 30) : null;
-    if (!user.username && !phone && !user.phone) fail("У вас нет @username в Telegram — оставьте телефон, чтобы менеджер мог связаться");
+    if (!p.auto && !user.username && !phone && !user.phone) fail("У вас нет @username в Telegram — оставьте телефон, чтобы менеджер мог связаться");
+    // «Записаться через менеджера» нажали повторно: не плодим заявки
+    if (p.auto) {
+      const { data: dup } = await db.from("leads").select("*").eq("user_id", user.id).eq("type", p.type).in("status", ["new", "contacted"]).gte("created_at", new Date(Date.now() - 86400_000).toISOString()).limit(1).maybeSingle();
+      if (dup) { if (p.preferences) await db.from("leads").update({ preferences: String(p.preferences).slice(0, 600) }).eq("id", dup.id); return dup; }
+    }
     const { data } = await db.from("leads").insert({ user_id: user.id, type: p.type, name: p.name || uname(user), phone: phone || user.phone || null, preferences: p.preferences ? String(p.preferences).slice(0, 600) : null }).select("*").single();
     if (phone) await db.from("users").update({ phone }).eq("id", user.id);
     const label = { trial: "пробный урок", waitlist: "лист ожидания", weekend_lesson: "индив (через менеджера)", course: "курс (через менеджера)", rental: "аренда студии (через менеджера)" }[p.type as string];
-    await notifyStaff(`🆕 Заявка: <b>${label}</b>\n${esc(data.name)} ${user.username ? "@" + esc(user.username) : ""}\nТел: ${esc(phone || user.phone || "—")}\n${esc(p.preferences || "")}\nОткройте заявку и нажмите «Собрать предложение».`, "lead", leadGo(p.type));
+    await notifyStaff(`🆕 Заявка: <b>${label}</b>\n${esc(data.name)} ${user.username ? "@" + esc(user.username) : ""}\nТел: ${esc(phone || user.phone || "—")}\n${esc(p.preferences || "")}\nОткройте заявку и нажмите «Оформить запись».`, "lead", leadGo(p.type));
     return data;
   },
   async my_payments({ user }) {
@@ -950,7 +955,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const amount = p.amount != null && p.amount !== "" ? Number(p.amount) : price(s, kind);
     const { data: sub, error } = await db.from("subscriptions").insert({
       student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, kind, day_pair: kind === "trial" ? null : p.day_pair,
-      start_hour: h, lessons_total: dates.length, starts_on: dates[0], created_by: user.id,
+      start_hour: h, lessons_total: dates.length, starts_on: dates[0], created_by: user.id, waitlist: kind === "subscription" && !!p.waitlist,
     }).select("*").single();
     if (error) throw error;
     await db.from("lessons").insert(dates.map((d) => {
@@ -965,6 +970,15 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await notifyUser(p.student_id, `🎧 Вы записаны: <b>${kind === "trial" ? "пробный урок" : "абонемент 8 уроков"}</b>\nПреподаватель: ${esc(t.display_name)}\nПервый урок: ${fmtDateTime(localToUtc(dates[0], h))}${amount > 0 ? `\n\nК оплате: ${amount.toLocaleString("ru-RU")} ₸. Откройте приложение, чтобы загрузить чек.` : ""}`);
     await notifyUser(t.user_id, `👤 Новый резидент${kind === "trial" ? " (пробный)" : ""}. Первый урок: ${fmtDateTime(localToUtc(dates[0], h))}`);
     return { subscription: sub, payment: pay };
+  },
+  // Лист ожидания: оплаченный абонемент стартует позже, потому что нужное время занято. Админ переносит запись туда и обратно
+  async subscription_waitlist({ user, p }) {
+    need(user, "admin", "owner");
+    const { data: sub } = await db.from("subscriptions").select("id,kind,status").eq("id", p.id).maybeSingle();
+    if (!sub || sub.kind !== "subscription") fail("Абонемент не найден", 404);
+    if (!["pending_payment", "active"].includes(sub!.status)) fail("Абонемент уже закрыт");
+    await db.from("subscriptions").update({ waitlist: !!p.on }).eq("id", sub!.id);
+    return { ok: true };
   },
   async weekend_lesson_create({ user, s, p }) {
     need(user, "admin", "owner");

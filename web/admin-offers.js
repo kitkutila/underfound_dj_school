@@ -71,6 +71,7 @@ async function offerBuilder(pre = {}) {
     <div id="tBox"><label>Преподаватель</label><select id="t">${teachers.map((t) => `<option value="${t.user_id}" ${t.user_id === (P.teacher_id || (d && d.teacher_id)) ? "selected" : ""}>${esc(t.display_name)}${t.setup ? " · " + esc(t.setup.name) : ""}</option>`).join("")}</select></div>
     <div id="pairBox"><label>Дни</label><select id="pair"><option value="mon_wed" ${P.day_pair === "mon_wed" ? "selected" : ""}>Пн + Ср</option><option value="tue_thu" ${P.day_pair === "tue_thu" ? "selected" : ""}>Вт + Чт</option></select></div>
     <div id="suBox"><label>Сетап</label><select id="su">${setups.filter((x) => x.active !== false).map((x) => `<option value="${x.id}" ${x.id === P.setup_id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>
+    <label class="check" id="wlBox"><input type="checkbox" id="wl"><span>Лист ожидания: нужное время занято, старт позже</span></label>
     <label id="dl">Дата</label><input type="date" id="date" value="${P.date || P.start_date || pre.date || localDate()}">
     <div id="hrBox"><label>Длительность</label><select id="hrs">${hrOpt}</select></div>
     <div id="nBox"><label>Сколько часов аренды</label><input id="n" type="number" min="${S.settings.schedule.min_rental_hours}" max="12" value="${P.hours || 2}"></div>
@@ -112,7 +113,7 @@ async function offerBuilder(pre = {}) {
     const sync = () => {
       const k = val(el, "#kind"), isR = k === "rental";
       q(el, "#tBox").style.display = isR ? "none" : ""; q(el, "#suBox").style.display = isR ? "" : "none";
-      q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#hrBox").style.display = k === "indiv" ? "" : "none";
+      q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#wlBox").style.display = k === "subscription" ? "" : "none"; q(el, "#hrBox").style.display = k === "indiv" ? "" : "none";
       q(el, "#nBox").style.display = isR ? "" : "none"; q(el, "#exBox").style.display = isR ? "" : "none"; q(el, "#xfBox").style.display = k === "indiv" ? "" : "none";
       q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата";
       hour = null; q(el, "#slots").innerHTML = ""; setGo(false);
@@ -160,7 +161,7 @@ async function offerBuilder(pre = {}) {
       if (k === "rental") await run(() => api("rental_create", { student_id: student.id, lead_id: pre.lead_id, date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), amount: val(el, "#amt"), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex) }), "Студия забронирована, резиденту отправлено уведомление");
       else if (k === "indiv")
         await run(() => api("weekend_lesson_create", { ...base, date, hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") }), "Записано");
-      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date }), "Записано, резиденту отправлено уведомление");
+      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date, waitlist: k === "subscription" && q(el, "#wl").checked }), "Записано, резиденту отправлено уведомление");
       closeSheet(); renderAdmin();
     };
   });

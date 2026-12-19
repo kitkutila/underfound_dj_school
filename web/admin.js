@@ -1,6 +1,9 @@
 // ================= ПАНЕЛЬ ФАУНДЕРА И АДМИНИСТРАТОРА =================
 // Загружается раньше app.js: на верхнем уровне здесь только литералы и объявления функций.
-const PIPE = [["new", "Новые заявки"], ["discuss", "Обсуждение"], ["enrolled", "Записаны"], ["closed", "Отказы и возвраты"]];
+const PIPE = [["req", "Заявки"], ["enrolled", "Записаны"], ["closed", "Отказы и возвраты"]];
+// Внутри «Заявок»: новые → ждём оплату → обсуждаем; лист ожидания только у обучения
+const REQ_SUBS = (g) => [["new", "Новые"], ["pay", "Ждём оплату"], ["talk", "Обсуждаем"], ...(g === "course" ? [["wait", "Лист ожидания"]] : [])];
+const REQ_KEYS = ["new", "pay", "talk", "wait"];
 const GROUPS = [
   { id: "home", name: "Сводка", subs: [] },
   { id: "sched", name: "Расписание", subs: [["all", "Общее"], ["course", "Обучение"], ["indiv", "Индивы"], ["rent", "Аренда зала"]] },
@@ -22,14 +25,21 @@ const REFUND_KINDS = { course: ["subscription", "trial"], indiv: ["weekend_lesso
 const isOwner = () => S.role === "owner";
 const gDef = (id) => GROUPS.find((g) => g.id === id);
 const gSubs = (g) => g.subs.filter((s) => !s[2] || isOwner());
-function adminGo(g, s) { S.sub.g = g; S.sub.gs ||= {}; if (s) S.sub.gs[g] = s; renderAdmin(); window.scrollTo(0, 0); }
+function adminGo(g, s) {
+  S.sub.g = g; S.sub.gs ||= {}; S.sub.rs ||= {};
+  // старые ссылки: «new», «discuss» и новые «pay/talk/wait» открывают нужную вкладку внутри «Заявок»
+  if (["course", "indiv", "rent"].includes(g) && (REQ_KEYS.includes(s) || s === "discuss")) { S.sub.rs[g] = s === "discuss" ? "talk" : s; s = "req"; }
+  if (s) S.sub.gs[g] = s;
+  renderAdmin(); window.scrollTo(0, 0);
+}
 const bd = (n, cls = "acc") => n > 0 ? `<i class="bd ${cls}">${n}</i>` : "";
 function badgeFor(gid, sid) {
   const c = S.counts; if (!c) return "";
   if (["course", "indiv", "rent"].includes(gid)) {
     const x = c[gid];
-    if (!sid) return bd(x.new + x.discuss + x.closed, x.new ? "acc" : "warn");
-    return sid === "new" ? bd(x.new, "acc") : sid === "discuss" ? bd(x.discuss, "warn") : sid === "closed" ? bd(x.closed, "warn") : "";
+    const req = x.new + x.pay + x.talk + x.wait;
+    if (!sid) return bd(req + x.closed, x.new ? "acc" : "warn");
+    return sid === "req" ? bd(req, x.new ? "acc" : "warn") : sid === "closed" ? bd(x.closed, "warn") : "";
   }
   if (gid === "stock") return sid ? bd(c.stock[sid], "warn") : bd(c.stock.gear + c.stock.sale + c.stock.merch, "warn");
   if (gid === "team") return !sid || sid === "teachers" ? bd(c.team.teachers, "warn") : "";
@@ -162,16 +172,17 @@ function subCard(s, stage) {
     <p class="small">${trial ? "Пробный урок" : `Абонемент · ${s.day_pair === "mon_wed" ? "Пн+Ср" : "Вт+Чт"} ${s.start_hour}:00`} · ${esc(s.teacher && s.teacher.display_name)}</p>
     <p class="small muted">${ulink(s.student)}${s.student && s.student.phone ? " · " + esc(s.student.phone) : ""}${s.starts_on ? ` · с ${fdate(s.starts_on)}` : ""}</p>
     ${stage === "enrolled" ? `<p class="small muted">Прошло: ${s.used} · осталось: ${s.left} · переносов: ${s.transfers_used}${s.expires_on ? ` · до ${fdate(s.expires_on)}` : ""}</p>` : ""}
-    ${stage === "discuss" ? payActions(s.payment) : ""}
+    ${stage === "pay" ? payActions(s.payment) : ""}
+    ${stage === "wait" ? `<p class="small muted">Оплачено${s.payment ? " " + money(s.payment.amount) : ""} · ждёт, пока освободится время. Старт ${s.starts_on ? fdate(s.starts_on) : "—"}</p>` : ""}
     ${stage === "closed" ? `<p class="small muted">${s.cancel_reason ? "Причина: " + esc(s.cancel_reason) + " · " : ""}${s.cancelled_at ? fdt(s.cancelled_at) : ""}</p>` : ""}
-    ${stage !== "closed" ? `<button class="btn sm danger" data-scx="${s.id}" style="margin-top:8px">Отменить</button>` : ""}</div>`;
+    <div class="row wrap" style="margin-top:8px">${!trial && ["pay", "enrolled"].includes(stage) ? `<button class="btn sm" data-swl="${s.id}" data-on="1">В лист ожидания</button>` : ""}${stage === "wait" ? `<button class="btn sm primary" data-swl="${s.id}" data-on="0">Вернуть в «Записаны»</button>` : ""}${stage !== "closed" ? `<button class="btn sm danger" data-scx="${s.id}">Отменить</button>` : ""}</div></div>`;
 }
 function lessonCard(l, stage) {
   const pay = l.payment;
   return `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}–${ftime(l.ends_at)}</b>${chip(l.status)}</div>
     <p>${esc(uname(l.student))}${ulink(l.student)} → ${esc(l.teacher && l.teacher.display_name)}</p>
     <p class="small muted">${l.setup ? esc(l.setup.name) : ""}${!l.subscription_id && l.xfer_max != null ? ` · перенос: ${l.xfer_used}/${l.xfer_max}, штраф ${l.xfer_pct}%, срок ${l.xfer_days} дн.` : ""}</p>
-    ${stage === "discuss" || (pay && pay.status !== "approved" && stage === "enrolled") ? payActions(pay) : (pay ? `<p class="small muted">Оплачено ${money(pay.amount)}</p>` : "")}
+    ${stage === "pay" || (pay && pay.status !== "approved" && stage === "enrolled") ? payActions(pay) : (pay ? `<p class="small muted">Оплачено ${money(pay.amount)}</p>` : "")}
     ${!l.subscription_id && ["scheduled", "hold"].includes(l.status) ? `<button class="btn sm danger" data-lcx="${l.id}" style="margin-top:8px">Отменить</button>` : ""}</div>`;
 }
 function rentCard(r, stage) {
@@ -211,23 +222,42 @@ function refundsBlock(all, kinds) {
     + (!mine.length ? `<p class="muted">Возвратов по этому разделу не было.</p>` : "");
 }
 
+// «Заявки»: четыре подгруппы-вкладки, дальше обычная вкладка раздела
 async function aPipe(box, stage, group) {
+  if (stage !== "req") return pipeBody(box, stage, group);
+  S.sub.rs ||= {};
+  const keys = REQ_SUBS(group);
+  if (!S.counts) { try { S.counts = await api("admin_counts"); } catch (_) {} }
+  const cnt = (S.counts && S.counts[group]) || {};
+  if (!keys.some(([k]) => k === S.sub.rs[group])) S.sub.rs[group] = "new";
+  const cur = S.sub.rs[group];
+  box.innerHTML = `<div class="seg sub" id="rs">${keys.map(([k, l]) => `<button data-r="${k}" class="${k === cur ? "on" : ""}">${l}${bd(cnt[k] || 0, k === "new" ? "acc" : "warn")}</button>`).join("")}</div><div id="pb"></div>`;
+  box.querySelectorAll("[data-r]").forEach((b) => b.onclick = () => { S.sub.rs[group] = b.dataset.r; renderAdmin(); });
+  return pipeBody(q(box, "#pb"), cur, group);
+}
+async function pipeBody(box, stage, group) {
   const kinds = REFUND_KINDS[group];
   const [d, refunds] = await Promise.all([api("pipeline", { group, stage }), stage === "closed" ? api("refunds_list", { all: true }) : []]);
   const leads = d.leads || [], subs = d.subs || [], lessons = d.lessons || [], rents = d.rentals || [], props = d.proposals || [], reqs = d.requests || [];
   let html = stage !== "closed" ? `<button class="btn primary" id="new">+ Новая запись</button>` : "";
   if (stage === "new") {
     html += section("Заявки", leads.map((x) => leadCard(x, stage)).join(""));
-    html += section("Бронь ждёт оплаты", rents.map((r) => rentCard(r, stage)).join(""));
-    if (!leads.length && !rents.length) html += empty(group === "rent" ? "Новых броней нет." : "Новых заявок нет.");
-  } else if (stage === "discuss") {
-    html += section("Заявки в обсуждении", leads.map((x) => leadCard(x, stage)).join(""));
-    html += section("Предложения менеджера", props.map(propCard).join(""), props.length || null);
-    html += section("Заявки на индив ждут преподавателя", reqs.map(reqRowHtml).join(""), reqs.length || null);
+    if (!leads.length) html += empty("Новых заявок нет.");
+  } else if (stage === "pay") {
     html += section(group === "course" ? "Ждут оплаты абонемента" : "", subs.map((s) => subCard(s, stage)).join(""));
     html += section(group === "course" ? "Доплаты за перенос" : "Ждут оплаты", lessons.map((l) => lessonCard(l, stage)).join(""));
-    html += section(group === "rent" ? "Проверка чеков и запросы «Дополнительно»" : "", rents.map((r) => rentCard(r, stage)).join(""));
-    if (!leads.length && !subs.length && !lessons.length && !rents.length && !props.length && !reqs.length) html += empty("Сейчас ничего не обсуждается.");
+    html += section(group === "rent" ? "Бронь ждёт оплаты или проверки чека" : "", rents.map((r) => rentCard(r, stage)).join(""));
+    html += section("Предложения без ответа", props.map(propCard).join(""), props.length || null);
+    if (!subs.length && !lessons.length && !rents.length && !props.length) html += empty("Никто не ждёт оплаты.");
+  } else if (stage === "talk") {
+    html += section("Заявки в обсуждении", leads.map((x) => leadCard(x, stage)).join(""));
+    html += section("Заявки на индив ждут преподавателя", reqs.map(reqRowHtml).join(""), reqs.length || null);
+    html += section(group === "rent" ? "Запросы «Дополнительно»: нужен ответ" : "", rents.map((r) => rentCard(r, stage)).join(""));
+    html += section("Черновики предложений", props.map(propCard).join(""), props.length || null);
+    if (!leads.length && !reqs.length && !rents.length && !props.length) html += empty("Сейчас ничего не обсуждается.");
+  } else if (stage === "wait") {
+    html += subs.map((s) => subCard(s, stage)).join("");
+    if (!subs.length) html += empty("Лист ожидания пуст. Сюда попадают оплаченные абонементы, которые стартуют позже: нужное время пока занято.");
   } else if (stage === "enrolled") {
     html += subs.map((s) => subCard(s, stage)).join("") + lessons.map((l) => lessonCard(l, stage)).join("") + rents.map((r) => rentCard(r, stage)).join("");
     if (!subs.length && !lessons.length && !rents.length) html += empty(group === "rent" ? "Подтверждённых броней нет." : "Записанных нет.");
@@ -244,6 +274,7 @@ async function aPipe(box, stage, group) {
   box.innerHTML = html;
   const nb = q(box, "#new"); if (nb) nb.onclick = () => offerBuilder({ kind: { course: "subscription", indiv: "indiv", rent: "rental" }[group] });
   bindOffers(box, props, reqs);
+  box.querySelectorAll("[data-swl]").forEach((b) => b.onclick = async () => { await run(() => api("subscription_waitlist", { id: b.dataset.swl, on: b.dataset.on === "1" }), b.dataset.on === "1" ? "Перенесено в лист ожидания" : "Возвращено в «Записаны»"); renderAdmin(); });
   bindLeads(box, leads); bindPayActions(box); bindRefunds(box);
   box.querySelectorAll("[data-scx]").forEach((b) => {
     const s = subs.find((x) => x.id === b.dataset.scx);
@@ -310,12 +341,12 @@ async function aHome(box) {
   const [d, fin] = await Promise.all([api("admin_dashboard"), isOwner() ? api("finance_report", { from: mr[0], to: mr[1] }) : null]);
   const c = d.counts; S.counts = c; drawAdminSegs();
   const tile = (title, main, sub, g, s) => `<div class="stat tap" data-go="${g}:${s || ""}"><span class="muted small">${title}</span><b>${main}</b><span class="small muted">${sub}</span></div>`;
-  const pick = (x) => x.new ? "new" : x.discuss ? "discuss" : x.closed ? "closed" : "new";
+  const pick = (x) => x.new ? "new" : x.pay ? "pay" : x.talk ? "talk" : x.wait ? "wait" : x.closed ? "closed" : "new";
   const refTarget = c.course.closed ? ["course", "closed"] : c.indiv.closed ? ["indiv", "closed"] : c.rent.closed ? ["rent", "closed"] : c.certs.closed ? ["certs", "used"] : ["course", "closed"];
   box.innerHTML = `<div class="grid2">
-    ${tile("Обучение", c.course.new + c.course.discuss, `${c.course.new} новых · ${c.course.discuss} в обсуждении`, "course", pick(c.course))}
-    ${tile("Индивы", c.indiv.new + c.indiv.discuss, `${c.indiv.new} новых · ${c.indiv.discuss} в обсуждении`, "indiv", pick(c.indiv))}
-    ${tile("Аренда зала", c.rent.new + c.rent.discuss, `${c.rent.new} новых · ${c.rent.discuss} в обсуждении`, "rent", pick(c.rent))}
+    ${tile("Обучение", c.course.new + c.course.pay + c.course.talk + c.course.wait, `${c.course.new} новых · ${c.course.pay} ждут оплату · ${c.course.talk} обсуждаем`, "course", pick(c.course))}
+    ${tile("Индивы", c.indiv.new + c.indiv.pay + c.indiv.talk + c.indiv.wait, `${c.indiv.new} новых · ${c.indiv.pay} ждут оплату · ${c.indiv.talk} обсуждаем`, "indiv", pick(c.indiv))}
+    ${tile("Аренда зала", c.rent.new + c.rent.pay + c.rent.talk + c.rent.wait, `${c.rent.new} новых · ${c.rent.pay} ждут оплату · ${c.rent.talk} обсуждаем`, "rent", pick(c.rent))}
     ${tile("Возвраты", c.refunds, "нужно вернуть или дождаться", refTarget[0], refTarget[1])}
     ${tile("Склад", c.stock.gear + c.stock.sale + c.stock.merch, `${c.open_equipment} заявок по технике · ${c.issues} замечаний · ${c.stock.sale + c.stock.merch} заказов`, "stock", c.stock.gear ? "gear" : c.stock.sale ? "sale" : c.stock.merch ? "merch" : "gear")}
     ${tile("Сертификаты", c.certs.active, "ждут проверки оплаты", "certs", "active")}</div>

@@ -3,18 +3,22 @@
 const SUB_DAYS = { mon_wed: "Пн–Ср", tue_thu: "Вт–Чт" };
 
 // Окно «Записаться через менеджера»: выбор WhatsApp или Telegram, текст сообщения подставляется
-function managerSheet(ctx, fullText) {
+const LEAD_BY_CTX = { "абонемент": "course", "пробный урок": "trial", "урок в выходной": "weekend_lesson", "аренда студии": "rental" };
+function managerSheet(ctx, fullText, prefs) {
   const links = contactLinks((S.settings && S.settings.school) || {}).filter((x) => x[3]);
   const nm = uname(S.me);
   const text = fullText || `Здравствуйте! Хочу записаться: ${ctx}.` + (nm && nm !== "Без имени" && nm !== "—" ? ` Меня зовут ${nm}.` : "");
   const withText = (u) => u + (u.includes("?") ? "&" : "?") + "text=" + encodeURIComponent(text);
   const by = Object.fromEntries(links.map((x) => [x[0], x[2]]));
+  // менеджеру в «Новые заявки» падает заявка с пожеланиями, даже если человек просто написал в мессенджер
+  const type = !fullText && LEAD_BY_CTX[ctx];
+  const note = () => { if (type) api("lead_create", { type, auto: true, preferences: prefs || ctx }).catch(() => {}); };
   sheet(`<h2>${fullText ? "Написать администратору" : "Записаться через менеджера"}</h2>
     <p class="small muted">${fullText ? "Опишите ситуацию — администратор проверит оплату." : "Напишите менеджеру — подберёт время, пришлёт смету и ссылку на оплату."}</p>
     ${by.wa ? `<button class="btn primary" data-open="${esc(withText(by.wa))}">Написать в WhatsApp</button>` : ""}
     ${by.tg ? `<button class="btn ${by.wa ? "" : "primary"}" data-open="${esc(withText(by.tg))}">Написать в Telegram</button>` : ""}
     ${links.length ? "" : `<p class="muted">Контакты менеджера пока не указаны. Попробуйте позже.</p>`}
-    <button class="btn ghost" id="x">Закрыть</button>`, (el) => { q(el, "#x").onclick = closeSheet; });
+    <button class="btn ghost" id="x">Закрыть</button>`, (el) => { q(el, "#x").onclick = closeSheet; el.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", note)); });
 }
 
 // Экран «Абонемент»: выбор способа записи
@@ -112,7 +116,7 @@ async function subPicker(kind = "subscription") {
     bindLinks(body);
     body.querySelectorAll("[data-f]").forEach((b) => b.onclick = () => { if (loading) return; st[b.dataset.f] = b.dataset.v; load(); });
     const rs = q(body, "#reset"); if (rs) rs.onclick = () => { Object.keys(st).forEach((k) => st[k] = ""); load(); };
-    q(body, "#mgr").onclick = () => managerSheet(trial ? "пробный урок" : "абонемент");
+    q(body, "#mgr").onclick = () => managerSheet(trial ? "пробный урок" : "абонемент", null, "Пожелания: " + (["days", "hour", "teacher_id", "level", "setup"].map((k) => st[k] ? (k === "hour" ? `время ${st[k]}:00` : `${{ days: "дни", teacher_id: "преподаватель", level: "уровень", setup: "сетап" }[k]} ${k === "days" ? SUB_DAYS[st[k]] || st[k] : k === "teacher_id" ? ((data.options.teachers.find((t) => t.id === st[k]) || {}).name || st[k]) : k === "level" ? ((cat.levels || {})[st[k]] || st[k]) : ((cat.setups || {})[st[k]] || st[k])}`) : "").filter(Boolean).join(", ") || "не выбраны"));
     q(body, "#go").onclick = async () => {
       if (loading || !data.pick) return;
       if (!(await ensureOffer())) { subPicker(kind); return; }

@@ -7,6 +7,7 @@ import { handleBot } from "./bot.ts";
 import { handleCron } from "./cron.ts";
 import { finActions, payrollFor } from "./fin.ts";
 import { peopleActions } from "./people.ts";
+import { profileActions } from "./profile.ts";
 import { publicActions, sessionUser } from "./auth.ts";
 import { indivCfg, makeIndiv } from "./indiv.ts";
 import { makeProposals } from "./proposals.ts";
@@ -229,7 +230,8 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   // ===== Общие =====
   async me({ user, s }) {
     const { data: t } = await db.from("teachers").select("*").eq("user_id", user.id).maybeSingle();
-    return { user, teacher: t, settings: publicSettings(s) };
+    const { data: contacts } = await db.rpc("contact_state", { p_user: user.id });
+    return { user, teacher: t, settings: publicSettings(s), contacts: contacts ?? { email_verified: false } };
   },
   async info({ s }) {
     const { data: setups } = await db.from("setups").select("id,name,description").eq("active", true).order("name");
@@ -241,7 +243,18 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     return { ok: true };
   },
   async profile_update({ user, p }) {
-    await db.from("users").update({ phone: p.phone ?? user.phone, first_name: p.first_name ?? user.first_name }).eq("id", user.id);
+    const patch: Record<string, unknown> = {};
+    if (p.first_name !== undefined || p.last_name !== undefined) {
+      const first = String(p.first_name ?? "").trim().slice(0, 80);
+      if (!first) fail("Укажите имя");
+      // своё имя не перезаписывается именем из Telegram при следующем входе
+      Object.assign(patch, { first_name: first, last_name: String(p.last_name ?? "").trim().slice(0, 80) || null, name_locked: true });
+    }
+    if (p.phone !== undefined) patch.phone = String(p.phone ?? "").trim().slice(0, 40) || null;
+    if (Object.keys(patch).length) {
+      const { error } = await db.from("users").update(patch).eq("id", user.id);
+      if (error) fail(error.message);
+    }
     // человек указал телефон, который уже есть у другой записи (например, у карточки без Telegram) — подсказка администратору
     if (p.phone && p.phone !== user.phone) {
       const { data: groups } = await db.rpc("user_dupes");
@@ -1065,6 +1078,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!["school", "schedule", "prices", "policy", "payment", "offer", "bootstrap", "team", "finance", "indiv", "proposal"].includes(p.key)) fail("Нельзя менять этот раздел");
     if (p.key !== "prices" && !has(user, "owner")) fail("Этот раздел меняет только фаундер", 403);
     let value = p.value;
+    if (p.key === "school") {
+      // название, адрес и контакты: ссылки на менеджера и соцсети показываются на главной
+      const lim: Record<string, number> = { name: 80, about: 600, address: 200, contacts: 200, manager_tg: 100, manager_wa: 100, instagram: 200, tiktok: 200, youtube: 200, telegram_channel: 200 };
+      value = Object.fromEntries(Object.entries(lim).map(([k, n]) => [k, String(value?.[k] ?? "").trim().slice(0, n)]));
+    }
     if (p.key === "finance") {
       const rows = (Array.isArray(value?.rent) ? value.rent : []).map((r: any) => ({ from: Number(r.from), to: Number(r.to), amount: Math.max(0, Math.round(Number(r.amount) || 0)) }));
       if (rows.some((r: any) => !(r.from >= 1 && r.from <= 12 && r.to >= 1 && r.to <= 12))) fail("Месяцы аренды — от 1 до 12");
@@ -1081,7 +1099,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
 };
 
-Object.assign(actions, finActions, peopleActions);
+Object.assign(actions, finActions, peopleActions, profileActions);
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions };
 Object.assign(actions, makeIndiv(H), makeProposals(H));
 

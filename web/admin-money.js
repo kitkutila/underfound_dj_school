@@ -183,8 +183,15 @@ async function aSettings(box) {
         ["rental_xfer_max", "Аренда: переносов (без штрафа)"], ["rental_xfer_days", "Аренда: макс. срок переноса, дн."], ["problem_minutes_before", "Кнопка «Проблема» за … мин до начала аренды"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(S.settings.policy || {})[k] ?? ""}">`).join("")}
       <button class="btn primary" data-save="policy">Сохранить правила</button></div>
     <div class="card" id="sch"><h3>О школе</h3>
-      <label>Название</label><input data-k="name" value="${esc(st.school.name)}"><label>Описание</label><textarea data-k="about">${esc(st.school.about)}</textarea>
-      <label>Адрес</label><input data-k="address" value="${esc(st.school.address)}"><label>Контакты</label><input data-k="contacts" value="${esc(st.school.contacts)}">
+      <label>Название</label><input data-k="name" value="${esc(st.school.name)}"><label>Описание (на главной не показывается)</label><textarea data-k="about">${esc(st.school.about)}</textarea>
+      <label>Адрес</label><input data-k="address" value="${esc(st.school.address)}"><label>Контакты (текст)</label><input data-k="contacts" value="${esc(st.school.contacts)}">
+      <p class="small muted">Иконки на главной у гостя. Заполните ник или ссылку — пустое не показывается.</p>
+      <label>Менеджер в Telegram (@ник)</label><input data-k="manager_tg" value="${esc(st.school.manager_tg)}" placeholder="@manager">
+      <label>Менеджер в WhatsApp (номер с кодом страны)</label><input data-k="manager_wa" value="${esc(st.school.manager_wa)}" placeholder="77001234567">
+      <label>Instagram (ник или ссылка)</label><input data-k="instagram" value="${esc(st.school.instagram)}">
+      <label>TikTok (ник или ссылка)</label><input data-k="tiktok" value="${esc(st.school.tiktok)}">
+      <label>YouTube (ник или ссылка)</label><input data-k="youtube" value="${esc(st.school.youtube)}">
+      <label>Канал в Telegram (ник или ссылка)</label><input data-k="telegram_channel" value="${esc(st.school.telegram_channel)}">
       <button class="btn primary" data-save="school">Сохранить</button></div>
     <div class="card" id="team"><h3>Команда</h3><label class="check"><input type="checkbox" id="appr" ${st.team && st.team.teacher_approval ? "checked" : ""}> Новых преподавателей от администратора согласует фаундер</label>
       <button class="btn primary" id="saveTeam">Сохранить</button></div>

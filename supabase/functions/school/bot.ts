@@ -40,7 +40,7 @@ export async function handleBot(req: Request): Promise<Response> {
     const lt = st === "linked"
       ? `✅ Готово${r.first_name ? ", " + esc(r.first_name) : ""}! Telegram привязан к вашему профилю в <b>${name}</b>. Расписание, оплаты и напоминания теперь здесь 👇`
       : st === "already" ? "Этот Telegram уже привязан к вашему профилю 👇"
-      : "Ссылка недействительна или уже использована. Попросите администратора прислать новую.";
+      : "Ссылка недействительна или уже использована, либо профили нельзя объединить автоматически. Напишите менеджеру — поможем.";
     await tgApi("sendMessage", {
       chat_id: msg.chat.id, text: lt, parse_mode: "HTML",
       reply_markup: appUrl ? { inline_keyboard: [[{ text: `Открыть ${name}`, web_app: { url: appUrl } }]] } : undefined,

@@ -76,3 +76,20 @@ details.card > summary::after { content: " ▾"; color: var(--muted); } details.
 .stat.tap { cursor: pointer; } .stat.tap:active { background: var(--card2); }
 .stat .small { display: block; }
 .row.between b, .stat b { white-space: nowrap; }
+
+/* главная гостя: плитки, сертификат, контакты */
+.hero.solo { padding: 18px; text-align: center; } .hero.solo .logo { margin: 0; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
+.tile { aspect-ratio: 1 / 1; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; text-align: left; padding: 14px; border-radius: 18px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; font-family: inherit; }
+.tile svg { width: 30px; height: 30px; color: var(--accent); flex: none; }
+.tile .tt { display: block; } .tile b { display: block; font: 700 17px/1.2 "Space Grotesk", Inter, sans-serif; } .tile .tt > span { display: block; margin-top: 3px; font: 500 13px Inter, sans-serif; color: var(--muted); }
+.tile:active { background: var(--card2); }
+.tile.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); } .tile.primary svg, .tile.primary .tt > span { color: var(--accent-ink); }
+.tile.primary:active { filter: brightness(.92); }
+.gift svg { width: 28px; height: 28px; color: var(--accent); display: block; }
+.icons { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 8px; }
+.ico { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--line); background: var(--card); color: var(--text); text-decoration: none; }
+.ico svg { width: 24px; height: 24px; } .ico.mgr { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.pen { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 8px; width: 30px; height: 26px; display: inline-grid; place-items: center; cursor: pointer; padding: 0; }
+.pen:active { color: var(--accent); border-color: var(--accent); }
+.contacts label:first-child { margin-top: 0; } .mail { overflow-wrap: anywhere; }

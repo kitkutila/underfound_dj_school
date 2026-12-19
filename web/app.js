@@ -163,13 +163,14 @@ async function uploadReceipt(paymentId, after) {
 // ---------- навигация ----------
 function tabsFor() {
   const T = {
-    guest: [["home", "◎", "Школа"], ["rent", "◷", "Аренда"]],
+    guest: [["home", "◎", "Главная"]],
     student: [["sched", "♫", "Расписание"], ["shop", "✦", "Витрина"]],
     teacher: [["teacher", "♪", "Расписание"]],
     admin: [["admin", "⚙", "Панель"]],
     owner: [["admin", "⚙", "Панель"]],
   }[S.role] || [];
-  return [...T, ["me", "◉", "Я"]];
+  // вкладка профиля: «Гость» до первой покупки, потом «Резидент»; у сотрудников — «Я»
+  return [...T, ["me", "◉", S.role === "guest" || S.role === "student" ? roleLabel(S.role) : "Я"]];
 }
 function rolePicker() {
   $tabs.innerHTML = "";
@@ -190,6 +191,7 @@ function drawTabs() {
 async function render() {
   drawTabs(); drawRoleBar();
   if (S.tab === "rent" && S.role === "student") $tabs.querySelector(`[data-tab="${S.sub.rentBack === "sched" ? "sched" : "shop"}"]`)?.classList.add("on");
+  if (S.tab === "rent" && S.role === "guest") $tabs.querySelector(`[data-tab="home"]`)?.classList.add("on");
   const fn = { home: renderHome, lessons: renderSchedule, sched: renderSchedule, shop: renderShop, rent: renderRent, teacher: renderTeacher, admin: renderAdmin, me: renderMe }[S.tab] || renderHome;
   try { await fn(); bindLinks($app); } catch (e) { $app.innerHTML = `<div class="card">Ошибка: ${esc(e.message)}</div>`; }
 }
@@ -208,46 +210,74 @@ function restoreSegs(prev) {
 }
 const loading = () => { $app.innerHTML = `<div class="splash"><div class="muted">Загрузка…</div></div>`; };
 
-// ================= ШКОЛА (гость) =================
+// ================= ГЛАВНАЯ (гость) =================
+const svg = (d, fill = "none") => `<svg viewBox="0 0 24 24" width="26" height="26" fill="${fill}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  trial: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
+  sub: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/>',
+  weekend: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  rent: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v8h14v-8M12 8C9 8 7 7 7 5.5S9.5 3 12 8zm0 0c3 0 5-1 5-2.5S14.5 3 12 8z"/>',
+  tg: '<path d="M21 4 3 11l6 2.5L11 20l3-4 5 4z"/><path d="m9 13.5 12-9.5"/>',
+  wa: '<path d="M3 21l1.6-4.6A9 9 0 1 1 8 19.6z"/><path d="M9 9.5c.2 2.6 2.9 5.3 5.5 5.5l1.5-1.5-2-1.2-.9.8c-.9-.4-1.9-1.3-2.3-2.3l.8-.9L10.4 8z"/>',
+  ig: '<rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.2" cy="6.8" r=".7" fill="currentColor"/>',
+  tt: '<path d="M14 3v11.2a3.2 3.2 0 1 1-3.2-3.2"/><path d="M14 3c.4 2.6 2.1 4.2 5 4.5"/>',
+  yt: '<rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor"/>',
+  ch: '<path d="M4 8a8 8 0 0 1 16 0v4a8 8 0 0 1-16 0z"/><path d="M8 20l-2 2M16 20l2 2"/>',
+  pen: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+};
+// Ссылки из настроек школы: ник или полная ссылка. Показываем только заполненное; опасные схемы отбрасываем.
+function contactLinks(sc) {
+  const safe = (v) => String(v || "").trim().replace(/^@/, "").replace(/[^\w.\-]/g, "");
+  const url = (v, mk) => {
+    v = String(v || "").trim(); if (!v) return "";
+    if (/^https?:\/\//i.test(v)) return v;
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+\/\S*$/i.test(v)) return "https://" + v; // «instagram.com/ник» без https
+    if (/[:\/\s]/.test(v)) return ""; // чужие схемы (javascript: и т.п.) и мусор не показываем
+    const x = safe(v); return x ? mk(x) : "";
+  };
+  const mgr = sc.manager_tg || (/^@\w{4,}$/.test(String(sc.contacts || "").trim()) ? sc.contacts : "");
+  const waDigits = String(sc.manager_wa || "").replace(/\D/g, "");
+  const wa = /^https?:\/\//i.test(String(sc.manager_wa || "").trim()) ? String(sc.manager_wa).trim() : (waDigits.length >= 7 ? `https://wa.me/${waDigits}` : "");
+  return [
+    ["tg", "Написать менеджеру в Telegram", url(mgr, (x) => `https://t.me/${x}`), true],
+    ["wa", "Написать менеджеру в WhatsApp", wa, true],
+    ["ig", "Instagram", url(sc.instagram, (x) => `https://instagram.com/${x}`), false],
+    ["tt", "TikTok", url(sc.tiktok, (x) => `https://www.tiktok.com/@${x}`), false],
+    ["yt", "YouTube", url(sc.youtube, (x) => `https://www.youtube.com/@${x}`), false],
+    ["ch", "Канал в Telegram", url(sc.telegram_channel, (x) => `https://t.me/${x}`), false],
+  ].filter((x) => x[2]);
+}
 async function renderHome() {
-  const s = S.settings, p = s.prices, info = S.info;
+  const s = S.settings, p = s.prices;
   const open = (await api("my_payments").catch(() => [])).filter((x) => ["awaiting_receipt", "rejected", "pending"].includes(x.status));
   const props = await api("proposals_my").catch(() => []);
-  const teachers = (info.teachers || []).map((t) => {
-    const setup = (info.setups || []).find((x) => x.id === t.setup_id);
-    const links = (t.mix_links || "").split(/\s+/).filter((x) => x.startsWith("http"));
-    return `<div class="card"><h3>${esc(t.display_name)}</h3>${t.style ? `<div class="chip acc">${esc(t.style)}</div>` : ""}
-      ${setup ? `<p class="small muted">Сетап: ${esc(setup.name)}</p>` : ""}${t.bio ? `<p>${esc(t.bio)}</p>` : ""}
-      ${links.map((l, i) => `<a href="#" data-open="${esc(l)}" class="small">Микс ${i + 1}</a>`).join(" · ")}</div>`;
-  }).join("");
+  const tile = (id, ico, title, sub, cls = "") => `<button class="tile ${cls}" id="${id}">${svg(ICON[ico])}<span class="tt"><b>${title}</b><span>${sub}</span></span></button>`;
+  const links = contactLinks(s.school);
   $app.innerHTML = `
-    <div class="hero"><div class="logo">UNDER<span>FOUND</span></div><p class="muted">${esc(s.school.about)}</p></div>
+    <div class="hero solo"><div class="logo">UNDER<span>FOUND</span></div></div>
     ${bannerHtml(props)}${open.map((x) => `<div class="card" style="border-color:#3d4d10"><b>${PURPOSE[x.purpose]}</b>${payBlock(x)}</div>`).join("")}
-    <button class="btn primary" id="trial">Записаться на пробный урок · ${money(p.lesson * p.trial_pct / 100)}</button>
-    <div class="grid2"><button class="btn" id="wait">Лист ожидания</button><button class="btn" id="weekend">Урок в Пт–Вс</button></div>
-    <h2>Цены</h2>
-    <div class="card">
-      <div class="row between list-item"><span>Пробный урок</span><b>${money(p.lesson * p.trial_pct / 100)}</b></div>
-      <div class="row between list-item"><span>Абонемент: 8 уроков, 1 месяц</span><b>${money(p.subscription)}</b></div>
-      <div class="row between list-item"><span>Урок в Пт–Вс</span><b>от ${money(p.weekend_lesson)}</b></div>
-      <div class="row between list-item"><span>Аренда студии, час</span><b>${money(p.rental_hour)}</b></div>
-      <p class="small muted">В абонементе 1 бесплатный перенос и 1 перенос с доплатой ${p.transfer_fee_pct}% от урока. Перенос — не позже чем за ${s.schedule.transfer_notice_hours} ч, иначе урок сгорает.</p>
+    <div class="tiles">
+      ${tile("trial", "trial", "Пробный урок", money(p.lesson * p.trial_pct / 100), "primary")}
+      ${tile("sub", "sub", "Абонемент", `8 уроков · ${money(p.subscription)}`)}
+      ${tile("weekend", "weekend", "Урок в выходной", `от ${money(p.weekend_lesson)}`)}
+      ${tile("rent", "rent", "Аренда студии", `${money(p.rental_hour)} / час`)}
     </div>
-    ${teachers ? `<h2>Преподаватели</h2>${teachers}` : ""}
-    <h2>Подарочный сертификат</h2>
-    <div class="grid2"><button class="btn" id="certbuy">Купить</button><button class="btn" id="certuse">Активировать</button></div>
-    <h2>Контакты</h2><div class="card"><p>${esc(s.school.address)}</p><p class="muted">${esc(s.school.contacts)}</p></div>`;
+    <div class="card row between" id="giftcard"><div class="row" style="gap:12px"><span class="gift">${svg(ICON.gift)}</span><div><b>Подарочный сертификат</b><div class="small muted">Подарите урок или любую сумму</div></div></div><button class="btn sm primary" id="certbuy">Купить</button></div>
+    ${links.length || s.school.address ? `<h2>Контакты</h2>` : ""}
+    ${links.length ? `<div class="icons">${links.map(([k, t, u, m]) => `<a href="#" class="ico ${m ? "mgr" : ""}" data-open="${esc(u)}" aria-label="${esc(t)}" title="${esc(t)}">${svg(ICON[k])}</a>`).join("")}</div>` : ""}
+    ${s.school.address ? `<p class="small muted">${esc(s.school.address)}</p>` : ""}`;
   bindPay($app); bindBanner($app);
   q($app, "#trial").onclick = () => leadForm("trial");
-  q($app, "#wait").onclick = () => leadForm("waitlist");
+  q($app, "#sub").onclick = () => leadForm("course", "Абонемент");
   q($app, "#weekend").onclick = indivRequestSheet;
+  q($app, "#rent").onclick = () => { S.sub.rentBack = "home"; S.tab = "rent"; render(); window.scrollTo(0, 0); };
   q($app, "#certbuy").onclick = certBuy;
-  q($app, "#certuse").onclick = certRedeem;
 }
-function leadForm(type) {
+function leadForm(type, title) {
   const hint = { trial: "Удобные дни (Пн+Ср или Вт+Чт), время, музыкальный стиль, опыт", waitlist: "Когда вам удобно заниматься, какой стиль и преподаватель", weekend_lesson: "Какой день и время в Пт–Вс, с кем и что хотите разобрать", course: "Удобные дни (Пн+Ср или Вт+Чт), время, преподаватель, опыт", rental: "Какой день и время, сколько часов, какой сетап, что нужно дополнительно" }[type];
   const un = S.me.username;
-  sheet(`<h2>${LEAD[type]}</h2>
+  sheet(`<h2>${title || LEAD[type]}</h2>
     <p class="small muted">Оставьте заявку — менеджер напишет вам в Telegram${un ? ` (@${esc(un)})` : ""}, согласует детали и пришлёт ссылку с готовой сметой и оплатой.</p>
     <label>Имя</label><input id="n" value="${esc(uname(S.me) === "Без имени" ? "" : uname(S.me))}">
     <label>Телефон${un ? " (необязательно)" : ""}</label><input id="ph" type="tel" placeholder="+7…" value="${esc(S.me.phone || "")}">
@@ -668,7 +698,8 @@ async function renderRent() {
   const [mine, extras] = await Promise.all([api("my_rentals").catch(() => []), api("rental_extras_list").catch(() => [])]);
   S.sub.rentExtras = S.sub.rentExtras.filter((id) => extras.some((x) => x.id === id));
   const cur = setups.find((x) => x.id === S.sub.rentSetup);
-  $app.innerHTML = `${S.role === "student" ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← ${S.sub.rentBack === "sched" ? "Расписание" : "Витрина"}</button>` : ""}<h1>Аренда студии</h1>
+  const backTo = S.role === "guest" ? "Главная" : S.role === "student" ? (S.sub.rentBack === "sched" ? "Расписание" : "Витрина") : "";
+  $app.innerHTML = `${backTo ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← ${backTo}</button>` : ""}<h1>Аренда студии</h1>
     <p class="muted small">Пт–Вс, почасово. От ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. Первый час — ${60 - (sc.rental_buffer_minutes ?? 10)} мин, дальше по 60: последние ${sc.rental_buffer_minutes ?? 10} мин — запас на подготовку к следующей аренде. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
     <label>1. День</label>
     <div class="seg">${days.map((d) => `<button data-d="${d}" class="${d === S.sub.rentDay ? "on" : ""}">${WD[wd(d)]} ${fdate(d).slice(0, 5)}</button>`).join("")}</div>
@@ -685,7 +716,7 @@ async function renderRent() {
   $app.querySelectorAll("[data-d]").forEach((b) => b.onclick = () => { S.sub.rentDay = b.dataset.d; renderRent(); });
   $app.querySelectorAll("[data-su]").forEach((b) => b.onclick = () => { S.sub.rentSetup = b.dataset.su; renderRent(); });
   restoreSegs(segPos);
-  const bk = q($app, "#back"); if (bk) bk.onclick = () => { S.tab = S.sub.rentBack === "sched" ? "sched" : "shop"; S.sub.rentBack = null; render(); };
+  const bk = q($app, "#back"); if (bk) bk.onclick = () => { S.tab = S.role === "guest" ? "home" : S.sub.rentBack === "sched" ? "sched" : "shop"; S.sub.rentBack = null; render(); window.scrollTo(0, 0); };
   bindRentals($app, mine, renderRent);
   q($app, "#rmgr").onclick = () => leadForm("rental");
   if (!S.sub.rentDay) { q($app, "#grid").textContent = "Нет дней аренды"; return; }
@@ -868,32 +899,127 @@ function lessonSheet(l) {
     q(el, "#hout").onclick = () => handoverSheet("checkout", { lesson_id: l.id });
   });
 }
-// ================= Я =================
+// ================= ПРОФИЛЬ (Гость / Резидент / Я) =================
+// Перечитать профиль с сервера (после привязки почты или Telegram, после первой покупки)
+async function refreshMe() {
+  const m = await api("me");
+  S.me = m.user; S.teacher = m.teacher; S.settings = m.settings; S.contacts = m.contacts || {};
+  return m;
+}
+function nameSheet() {
+  sheet(`<h2>Как к вам обращаться</h2>
+    <label>Имя</label><input id="fn" maxlength="80" value="${esc(S.me.first_name || "")}" placeholder="Имя">
+    <label>Фамилия (необязательно)</label><input id="ln" maxlength="80" value="${esc(S.me.last_name || "")}" placeholder="Фамилия">
+    <button class="btn primary" id="go">Сохранить</button>`, (el) => {
+    q(el, "#go").onclick = async () => {
+      const first_name = val(el, "#fn").trim(), last_name = val(el, "#ln").trim();
+      if (!first_name) return toast("Укажите имя", true);
+      await run(() => api("profile_update", { first_name, last_name }), "Сохранено");
+      Object.assign(S.me, { first_name, last_name: last_name || null });
+      closeSheet(); render();
+    };
+  });
+}
+// Почта: ввод → код из письма → подтверждение. Если почта уже есть у другой карточки без Telegram, карточки объединятся.
+function emailSheet() {
+  const cur = S.me.email || "";
+  const askMail = () => sheet(`<h2>${cur ? "Почта" : "Добавить почту"}</h2>
+    <p class="small muted">Пришлём код, чтобы убедиться, что почта ваша. По ней можно входить в школу из браузера.</p>
+    <label>Почта</label><input id="em" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" value="${esc(cur)}">
+    <button class="btn primary" id="go">Получить код</button>`, (el) => {
+    q(el, "#go").onclick = async () => {
+      const email = val(el, "#em").trim();
+      if (!email) return toast("Введите почту", true);
+      try { await api("profile_email_start", { email }); } catch (e) { return toast(e.message, true); }
+      askCode(email);
+    };
+  });
+  const askCode = (email) => {
+    sheet(`<h2>Код из письма</h2>
+      <p class="small muted">Код отправлен на ${esc(email)}. Если письма нет, проверьте папку «Спам».</p>
+      <label>Код</label><input id="cd" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="000000">
+      <button class="btn primary" id="ok">Подтвердить</button>
+      <button class="btn ghost" id="again" disabled>Отправить ещё раз</button>
+      <button class="btn ghost" id="other">Другая почта</button>`, (el) => {
+      const again = q(el, "#again"); let left = 60;
+      const tick = () => {
+        if (!document.body.contains(again)) return;
+        again.textContent = left > 0 ? `Отправить ещё раз (${left} с)` : "Отправить ещё раз"; again.disabled = left > 0;
+        if (left-- > 0) setTimeout(tick, 1000);
+      };
+      tick();
+      again.onclick = async () => { try { await api("profile_email_start", { email }); toast("Код отправлен"); left = 60; again.disabled = true; tick(); } catch (e) { toast(e.message, true); } };
+      q(el, "#other").onclick = askMail;
+      q(el, "#ok").onclick = async () => {
+        let r; try { r = await api("profile_email_verify", { email, code: val(el, "#cd") }); } catch (e) { return toast(e.message, true); }
+        await refreshMe().catch(() => {});
+        // после объединения карточек могли добавиться роли
+        if (!myRoles().includes(S.role)) startRole(myRoles()[0]);
+        toast(r.merged ? "Почта подтверждена, профили объединены" : "Почта подтверждена");
+        closeSheet(); render();
+      };
+    });
+  };
+  askMail();
+}
+// Telegram: ссылка на бота, после /start профиль привяжется сам
+async function tgSheet() {
+  let link;
+  try { link = (await api("profile_tg_link")).link; } catch (e) { return toast(e.message, true); }
+  sheet(`<h2>Привязать Telegram</h2>
+    <p class="small muted">Откройте бота и нажмите Start — Telegram привяжется к этому профилю, и расписание с напоминаниями придут туда.</p>
+    <button class="btn primary" id="open">Открыть бота в Telegram</button>
+    <button class="btn ghost" id="chk">Я нажал Start — проверить</button>`, (el) => {
+    q(el, "#open").onclick = () => { if (inTg() && link.startsWith("https://t.me/")) tg.openTelegramLink(link); else window.open(link); };
+    q(el, "#chk").onclick = async () => {
+      await refreshMe().catch(() => {});
+      if (S.me.tg_id) { if (!myRoles().includes(S.role)) startRole(myRoles()[0]); toast("Telegram привязан"); closeSheet(); render(); }
+      else toast("Пока не видим привязку — нажмите Start в боте и проверьте ещё раз", true);
+    };
+  });
+}
 async function renderMe() {
   const buyer = ["guest", "student"].includes(S.role);
   const [pays, certs, refunds] = buyer ? await Promise.all([api("my_payments"), api("my_certificates"), api("my_refunds")]) : [[], [], []];
-  $app.innerHTML = `<h1>${esc(uname(S.me))}</h1>
-    <div class="row wrap">${myRoles().map((r) => `<span class="chip ${r === S.role ? "acc" : ""}">${roleLabel(r)}</span>`).join("")}</div>
+  const ct = S.contacts || {};
+  // без имени сверху «Гость» (после первой покупки «Резидент»); @ник виден в строке Telegram
+  const nm = [S.me.first_name, S.me.last_name].filter(Boolean).join(" ");
+  const shown = nm || (S.role === "student" ? "Резидент" : S.role === "guest" ? "Гость" : uname(S.me));
+  const emailRow = S.me.email
+    ? `<div class="row between"><b class="mail">${esc(S.me.email)}</b>${ct.email_verified ? `<span class="chip ok">подтверждена</span>` : `<span class="chip warn">не подтверждена</span>`}</div>
+       <button class="btn sm ghost" id="eml" style="margin-top:8px">${ct.email_verified ? "Изменить почту" : "Подтвердить почту"}</button>`
+    : `<div class="row between"><span class="muted">Не указана</span><button class="btn sm" id="eml">Добавить</button></div>`;
+  const tgRow = S.me.tg_id
+    ? `<div class="row between"><b>${S.me.username ? "@" + esc(S.me.username) : "Привязан"}</b><span class="chip ok">подтверждён</span></div>`
+    : `<div class="row between"><span class="muted">Не привязан</span><button class="btn sm" id="tgl">Привязать</button></div>`;
+  $app.innerHTML = `<h1 style="margin-bottom:2px">${esc(shown)}</h1>
+    <button class="pen" id="nm" aria-label="Изменить имя" title="Изменить имя">${svg(ICON.pen).replace('width="26" height="26"', 'width="16" height="16"')}</button>
+    ${myRoles().length > 1 ? `<div class="row wrap" style="margin-top:8px">${myRoles().map((r) => `<span class="chip ${r === S.role ? "acc" : ""}">${roleLabel(r)}</span>`).join("")}</div>` : ""}
     ${refunds.map((r) => `<div class="card" style="border-color:#3d4d10"><div class="row between"><b>Возврат ${money(r.amount)}</b>${rchip(r.status)}</div>
       ${r.reason ? `<p class="small muted">${esc(r.reason)}</p>` : ""}${r.note ? `<p class="small">${esc(r.note)}</p>` : ""}
       ${r.status === "sent" ? `<p>Мы отправили деньги. Получили?</p><button class="btn primary" data-rc="${r.id}">Да, возврат получил</button>` : `<p class="small muted">Оформляем возврат — сообщим, когда отправим.</p>`}</div>`).join("")}
     ${myRoles().length > 1 ? `<button class="btn ghost" id="sw">Сменить роль · сейчас ${roleLabel(S.role)}</button>` : ""}
-    ${S.me.tg_id ? "" : `<label>Имя</label><input id="fnm" value="${esc(S.me.first_name || "")}" placeholder="Как к вам обращаться">`}
-    <label>Телефон</label><div class="row"><input id="ph" type="tel" value="${esc(S.me.phone || "")}" placeholder="+7…"><button class="btn sm" id="sv">OK</button></div>
-    ${S.me.email ? `<p class="small muted">Почта для входа: ${esc(S.me.email)}</p>` : ""}
+    <div class="card contacts">
+      <label>Телефон</label><div class="row"><input id="ph" type="tel" value="${esc(S.me.phone || "")}" placeholder="+7…"><button class="btn sm" id="sv">OK</button></div>
+      <label>Telegram</label>${tgRow}
+      <label>Почта</label>${emailRow}
+    </div>
     ${inTg() ? "" : `<button class="btn ghost" id="lout">Выйти</button>`}
     ${buyer ? `<h2>История покупок</h2>` : ""}${pays.map((p) => `<div class="card"><div class="row between"><span>${p.title ? esc(p.title) : PURPOSE[p.purpose]}</span>${chip(p.status)}</div>
       ${["awaiting_receipt", "rejected"].includes(p.status) ? payBlock(p) : `<p class="small muted">${money(p.amount)} · ${fdt(p.created_at)}</p>`}</div>`).join("") || (buyer ? `<p class="muted">Покупок пока не было</p>` : "")}
     ${certs.length ? `<h2>Мои сертификаты</h2>` + certs.map((c) => `<div class="card"><div class="row between"><b>${money(c.value)}</b>${chip(c.status)}</div>${c.code ? `<p>Код: <code>${esc(c.code)}</code></p>` : ""}${c.recipient_name ? `<p class="small muted">Для: ${esc(c.recipient_name)}</p>` : ""}${c.code && c.status === "active" ? `<button class="btn sm" data-myqr="${c.id}">QR и ссылка для получателя</button>` : ""}</div>`).join("") : ""}
-    ${buyer ? `<h2>Документы</h2><button class="btn ghost" id="offer">Публичная оферта</button>` : ""}`;
+    ${buyer ? `<h2>Документы</h2><button class="btn ghost" id="offer">Публичная оферта</button><button class="btn ghost" id="certuse">Активировать сертификат по коду</button>` : ""}`;
   bindPay($app);
+  q($app, "#nm").onclick = nameSheet;
   q($app, "#sv").onclick = async () => {
-    const p = { phone: val($app, "#ph") };
-    if (q($app, "#fnm") && val($app, "#fnm").trim()) p.first_name = val($app, "#fnm").trim().slice(0, 80);
+    const p = { phone: val($app, "#ph").trim() };
     await run(() => api("profile_update", p), "Сохранено"); Object.assign(S.me, p);
   };
+  const eb = q($app, "#eml"); if (eb) eb.onclick = emailSheet;
+  const tb = q($app, "#tgl"); if (tb) tb.onclick = tgSheet;
   const lo = q($app, "#lout"); if (lo) lo.onclick = async () => { try { await api("auth_logout"); } catch (_) {} setSession(""); location.reload(); };
   const sw = q($app, "#sw"); if (sw) sw.onclick = rolePicker;
+  const cu = q($app, "#certuse"); if (cu) cu.onclick = certRedeem;
   $app.querySelectorAll("[data-myqr]").forEach((b) => b.onclick = () => certShareSheet(certs.find((x) => x.id === b.dataset.myqr)));
   $app.querySelectorAll("[data-rc]").forEach((b) => b.onclick = async () => { await run(() => api("refund_confirm", { id: b.dataset.rc }), "Спасибо! Возврат закрыт"); renderMe(); });
   if (q($app, "#offer")) q($app, "#offer").onclick = () => sheet(`<h2>Оферта</h2><div class="pre small">${esc(S.settings.offer.text)}</div>`);
@@ -928,11 +1054,30 @@ async function loginScreen() {
     try { await api("auth_email_start", { email }); } catch (e) { return toast(e.message, true); }
     q($app, "#em").innerHTML = `<p class="small muted">Код отправлен на ${esc(email)}. Если письма нет, проверьте папку «Спам».</p>
       <label>Код из письма</label><input id="lcd" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="000000">
-      <button class="btn primary" id="lok">Войти</button><button class="btn ghost" id="lbk">Другая почта</button>`;
+      <button class="btn primary" id="lok">Войти</button><button class="btn ghost" id="lagain" disabled>Отправить код ещё раз</button><button class="btn ghost" id="lbk">Другая почта</button>`;
     q($app, "#lbk").onclick = loginScreen;
+    const again = q($app, "#lagain"); let left = 60;
+    const tick = () => {
+      if (!document.body.contains(again)) return;
+      again.textContent = left > 0 ? `Отправить код ещё раз (${left} с)` : "Отправить код ещё раз"; again.disabled = left > 0;
+      if (left-- > 0) setTimeout(tick, 1000);
+    };
+    tick();
+    again.onclick = async () => { try { await api("auth_email_start", { email }); toast("Код отправлен"); left = 60; again.disabled = true; tick(); } catch (e) { toast(e.message, true); } };
     q($app, "#lok").onclick = async () => { try { enter((await api("auth_email_verify", { email, code: val($app, "#lcd") })).token); } catch (e) { toast(e.message, true); } };
   };
 }
+
+// Первая покупка подтверждена, пока приложение было свёрнуто: «Гость» сам становится «Резидентом»
+let lastSync = 0;
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible" || !S.me || S.role !== "guest" || Date.now() - lastSync < 30000) return;
+  lastSync = Date.now();
+  try {
+    await refreshMe();
+    if (myRoles().length === 1 && myRoles()[0] === "student") { startRole("student"); toast("Теперь вы резидент"); }
+  } catch (_) {}
+});
 
 // ---------- старт ----------
 (async function boot() {
@@ -940,7 +1085,7 @@ async function loginScreen() {
   if (!inTg() && !getSession()) return loginScreen();
   try {
     const [me, info] = await Promise.all([api("me"), api("info")]);
-    S.me = me.user; S.teacher = me.teacher; S.settings = me.settings; S.info = info;
+    S.me = me.user; S.teacher = me.teacher; S.settings = me.settings; S.contacts = me.contacts || {}; S.info = info;
     const rs = myRoles();
     if (rs.length > 1) rolePicker(); else startRole(rs[0]);
     const sp = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";

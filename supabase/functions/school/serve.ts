@@ -21,17 +21,11 @@ export function makeServe(actions: Record<string, any>) {
       if (pub) return json({ ok: true, data: await pub({ s: await getSettings(), p: body.params ?? {}, token: req.headers.get("x-session") ?? "" }) });
       const fn = actions[action];
       if (!fn) fail("Неизвестное действие: " + action, 404);
-      // Тестовый вход: работает только пока в settings.internal есть test_key (удаляется после проверки)
-      const testKey = req.headers.get("x-test-key");
       const initData = req.headers.get("x-init-data") ?? body.initData ?? "";
       const sess = req.headers.get("x-session") ?? "";
       let tg: Record<string, any> | null = null;
       let user: U | null = null;
-      if (testKey) {
-        const s0 = await getSettings();
-        if (!s0.internal?.test_key || testKey !== s0.internal.test_key) fail("Неверный тестовый ключ", 401);
-        tg = body.test_user;
-      } else if (!initData && sess) {
+      if (!initData && sess) {
         // браузер: сессия после входа через кнопку Telegram или по коду на почту
         user = await sessionUser(sess) as U | null;
         if (!user) fail("Сессия истекла, войдите заново", 401);

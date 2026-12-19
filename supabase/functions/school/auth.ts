@@ -25,17 +25,35 @@ async function verifyWidget(d: Record<string, any>) {
 }
 
 const mailKey = () => Deno.env.get("RESEND_API_KEY") || "";
-async function sendCode(email: string, code: string, name: string) {
+async function sendCode(email: string, code: string, name: string, purpose: "login" | "attach") {
   const from = Deno.env.get("MAIL_FROM") || `${name} <login@underfound.school>`;
+  const attach = purpose === "attach";
   const r = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${mailKey()}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      from, to: [email], subject: `${code} — код входа в ${name}`,
-      text: `Код для входа в ${name}: ${code}\n\nКод действует 10 минут. Если вы не запрашивали вход, просто не отвечайте на это письмо.`,
+      from, to: [email], subject: attach ? `${code} — подтверждение почты в ${name}` : `${code} — код входа в ${name}`,
+      text: attach
+        ? `Код для подтверждения почты в ${name}: ${code}\n\nКод действует 10 минут. Если вы не добавляли эту почту, просто не отвечайте на это письмо.`
+        : `Код для входа в ${name}: ${code}\n\nКод действует 10 минут. Если вы не запрашивали вход, просто не отвечайте на это письмо.`,
     }),
   });
   if (!r.ok) { console.error("mail", r.status, await r.text()); fail("Не удалось отправить письмо. Попробуйте позже.", 502); }
+}
+
+/** Выслать код на почту (вход или подтверждение почты в профиле). Если письмо не ушло, код удаляем — можно сразу повторить. */
+export async function emailCodeStart(s: Record<string, any>, email: string, purpose: "login" | "attach" = "login") {
+  if (!mailKey()) fail(purpose === "login" ? "Вход по почте пока не подключён. Войдите через Telegram." : "Почта пока не подключена. Напишите менеджеру.", 503);
+  const r = await rpc("login_code_create", { p_email: email });
+  if (r.status === "bad") fail("Проверьте адрес почты");
+  if (r.status === "wait") fail("Код уже отправлен. Новый можно запросить через минуту.", 429);
+  if (r.status === "limit") fail("Слишком много попыток. Попробуйте через час.", 429);
+  try {
+    await sendCode(r.email, r.code, s.school?.name ?? "UNDERFOUND", purpose);
+  } catch (e) {
+    await db.from("login_codes").delete().eq("email", r.email).is("used_at", null).gte("created_at", new Date(Date.now() - 60_000).toISOString());
+    throw e;
+  }
 }
 
 /** Пользователь по токену сессии из заголовка x-session (или null) */
@@ -55,12 +73,7 @@ export const publicActions: Record<string, (c: P) => Promise<unknown>> = {
     return { token: await rpc("session_create", { p_user: u.id, p_method: "telegram" }) };
   },
   async auth_email_start({ s, p }) {
-    if (!mailKey()) fail("Вход по почте пока не подключён. Войдите через Telegram.", 503);
-    const r = await rpc("login_code_create", { p_email: String(p.email ?? "") });
-    if (r.status === "bad") fail("Проверьте адрес почты");
-    if (r.status === "wait") fail("Код уже отправлен. Новый можно запросить через минуту.", 429);
-    if (r.status === "limit") fail("Слишком много попыток. Попробуйте через час.", 429);
-    await sendCode(r.email, r.code, s.school?.name ?? "UNDERFOUND");
+    await emailCodeStart(s, String(p.email ?? ""));
     return { ok: true };
   },
   async auth_email_verify({ p }) {

@@ -32,14 +32,16 @@ function bindOffers(box, props, reqs) {
   box.querySelectorAll("[data-pcx]").forEach((b) => b.onclick = async () => { await run(() => api("proposal_cancel", { id: b.dataset.pcx }), "Предложение снято"); renderAdmin(); });
   box.querySelectorAll("[data-rqx]").forEach((b) => b.onclick = async () => { await run(() => api("indiv_request_cancel", { id: b.dataset.rqx }), "Заявка отменена"); renderAdmin(); });
 }
-async function sendProposal(id) {
+async function sendProposal(id, pr) {
   const r = await run(() => api("proposal_send", { id }));
-  offerLinkSheet({ ...r, link: r.link, title: "Предложение отправлено" });
+  if (!r) return;
+  offerLinkSheet({ ...r, link: r.link, title: "Предложение отправлено", pr });
   renderAdmin();
 }
-function offerLinkSheet({ code, link, dm, username, title }) {
+function offerLinkSheet({ code, link, dm, username, title, pr }) {
   const text = `Привет! Подготовили для тебя предложение UNDERFOUND со сметой и оплатой: ${link}`;
   sheet(`<h2>${title}</h2>
+    ${pr ? `<div class="card">${kv((pr.lines || []).map((l) => [esc(l.t), money(l.a)]))}<div class="row between" style="margin-top:8px"><b>Итого</b><b>${money(pr.amount)}</b></div></div>` : ""}
     ${dm ? `<p>Резиденту ушло сообщение в бот с кнопкой «Открыть предложение».</p><p class="small muted">Если нужно, продублируйте ссылку сами:</p>`
       : `<p>Бот не может написать первым человеку, который его ещё не открывал. Отправьте ему ссылку сами — по ней он попадёт в бот и увидит смету.</p>`}
     <div class="card"><p class="small" style="word-break:break-all">${esc(link)}</p><p class="small muted">Код: ${esc(code)}</p></div>
@@ -62,14 +64,14 @@ async function offerBuilder(pre = {}) {
   const kind0 = pre.kind || (d && d.kind) || "subscription";
   const hrOpt = [1, 1.5, 2, 3].map((h) => `<option value="${h}" ${Number(P.hours ?? S.settings.schedule.lesson_minutes / 60) === h ? "selected" : ""}>${hrsTxt(h)}</option>`).join("");
   const pol = S.settings.policy || {};
-  sheet(`<h2>${d ? "Изменить предложение" : "Собрать предложение"}</h2>
-    <p class="small muted">Соберите смету, проверьте и отправьте: резидент получит ссылку, откроет смету и сможет сразу оплатить. Время держится ${Math.round(((S.settings.proposal || {}).hold_minutes || 120) / 60 * 10) / 10} ч.</p>
+  sheet(`<h2>${d ? "Изменить предложение" : "Новая запись"}</h2>
+    <p class="small muted"><b>Записать</b> — урок сразу попадает в расписание, резидент получает уведомление. <b>Отправить предложение</b> — резидент получает смету со ссылкой и оплачивает сам, время держится ${Math.round(((S.settings.proposal || {}).hold_minutes || 120) / 60 * 10) / 10} ч.</p>
     <label>Кому</label><div id="stu"></div>
     <label>Что предлагаем</label><select id="kind">${Object.entries(PROP_KIND).map(([k, v]) => `<option value="${k}" ${k === kind0 ? "selected" : ""}>${v}</option>`).join("")}</select>
     <div id="tBox"><label>Преподаватель</label><select id="t">${teachers.map((t) => `<option value="${t.user_id}" ${t.user_id === (P.teacher_id || (d && d.teacher_id)) ? "selected" : ""}>${esc(t.display_name)}${t.setup ? " · " + esc(t.setup.name) : ""}</option>`).join("")}</select></div>
     <div id="pairBox"><label>Дни</label><select id="pair"><option value="mon_wed" ${P.day_pair === "mon_wed" ? "selected" : ""}>Пн + Ср</option><option value="tue_thu" ${P.day_pair === "tue_thu" ? "selected" : ""}>Вт + Чт</option></select></div>
     <div id="suBox"><label>Сетап</label><select id="su">${setups.filter((x) => x.active !== false).map((x) => `<option value="${x.id}" ${x.id === P.setup_id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>
-    <label id="dl">Дата</label><input type="date" id="date" value="${P.date || P.start_date || localDate()}">
+    <label id="dl">Дата</label><input type="date" id="date" value="${P.date || P.start_date || pre.date || localDate()}">
     <div id="hrBox"><label>Длительность</label><select id="hrs">${hrOpt}</select></div>
     <div id="nBox"><label>Сколько часов аренды</label><input id="n" type="number" min="${S.settings.schedule.min_rental_hours}" max="12" value="${P.hours || 2}"></div>
     <button class="btn" id="find">Найти свободное время</button><div id="slots"></div>
@@ -79,7 +81,7 @@ async function offerBuilder(pre = {}) {
       <label>Новая дата не позже чем через, дн.</label><input id="xd" type="number" min="0" max="90" value="${P.xfer_days ?? pol.indiv_xfer_days ?? 14}"></div>
     <label>Своя итоговая сумма, ₸ (пусто — по прайсу)</label><input id="amt" type="number" min="0" placeholder="по прайсу" value="">
     <label>Сообщение резиденту (необязательно)</label><textarea id="note" maxlength="500" placeholder="Например: подобрали время под ваши пожелания">${esc((d && d.note) || "")}</textarea>
-    <button class="btn primary" id="go" disabled>Собрать смету</button>`, (el) => {
+    <div class="row wrap" style="margin-top:14px"><button class="btn primary" id="enr" disabled>Записать</button><button class="btn" id="go" disabled>Отправить предложение</button></div>`, (el) => {
     const drawStu = () => {
       q(el, "#stu").innerHTML = student ? `<div class="row between card" style="margin:0"><span>${student.id ? esc(uname(student)) + (student.username ? " · @" + esc(student.username) : "") : "@" + esc(student.username)}</span><button class="btn sm ghost" id="chg">Сменить</button></div>`
         : `<input id="sq" placeholder="Имя, @username или телефон"><div id="sr"></div>`;
@@ -87,26 +89,40 @@ async function offerBuilder(pre = {}) {
       let tmo; q(el, "#sq").oninput = () => { clearTimeout(tmo); tmo = setTimeout(async () => {
         const txt = val(el, "#sq").trim(), nick = txt.replace(/^@/, "");
         const r = txt ? await api("users_list", { q: nick }) : [];
-        q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}</div>`).join("")
+        q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}${noTgChip(u)}</div>`).join("")
           + (/^[A-Za-z0-9_]{4,32}$/.test(nick) && !r.some((u) => (u.username || "").toLowerCase() === nick.toLowerCase()) ? `<div class="list-item tap" data-nick="${esc(nick)}">Использовать @${esc(nick)} (ещё не открывал бота)</div>` : "")
-          || `<p class="small muted">Не найдено.</p>`;
+          + `<button class="btn sm ghost" id="mk">+ Нет в списке — завести без Telegram</button>`;
         q(el, "#sr").querySelectorAll("[data-u]").forEach((x) => x.onclick = () => { student = r.find((u) => u.id === x.dataset.u); drawStu(); });
         q(el, "#sr").querySelectorAll("[data-nick]").forEach((x) => x.onclick = () => { student = { id: null, username: x.dataset.nick }; drawStu(); });
+        q(el, "#mk").onclick = () => {
+          const isPhone = /^[+\d][\d\s()-]{5,}$/.test(txt);
+          q(el, "#sr").innerHTML = `<div class="card" style="margin:8px 0 0"><p class="small muted">Карточка человека без бота. Telegram можно привязать позже: Команда → Доступы.</p>
+            <label>Имя</label><input id="cfn" value="${isPhone ? "" : esc(txt)}"><label>Телефон</label><input id="cph" inputmode="tel" placeholder="+7 ..." value="${isPhone ? esc(txt) : ""}">
+            <button class="btn sm primary" id="cgo">Создать и выбрать</button></div>`;
+          q(el, "#cgo").onclick = async () => {
+            if (!val(el, "#cfn").trim()) return toast("Укажите имя", true);
+            const c = await run(() => api("user_card_create", { first_name: val(el, "#cfn"), phone: val(el, "#cph") }), "Карточка создана");
+            if (c) { student = c.user; drawStu(); }
+          };
+        };
       }, 300); };
     };
     drawStu();
+    const setGo = (on) => { q(el, "#go").disabled = !on; q(el, "#enr").disabled = !on; };
     const sync = () => {
       const k = val(el, "#kind"), isR = k === "rental";
       q(el, "#tBox").style.display = isR ? "none" : ""; q(el, "#suBox").style.display = isR ? "" : "none";
       q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#hrBox").style.display = k === "indiv" ? "" : "none";
       q(el, "#nBox").style.display = isR ? "" : "none"; q(el, "#exBox").style.display = isR ? "" : "none"; q(el, "#xfBox").style.display = k === "indiv" ? "" : "none";
       q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата";
-      hour = null; q(el, "#slots").innerHTML = ""; q(el, "#go").disabled = true;
+      hour = null; q(el, "#slots").innerHTML = ""; setGo(false);
+      q(el, "#enr").style.display = isR || d ? "none" : "";
     };
     q(el, "#kind").onchange = sync; sync();
-    hour = d ? (P.start_hour ?? null) : null;
-    ["#t", "#pair", "#su", "#date", "#hrs", "#n"].forEach((s) => { const i = q(el, s); if (i) i.addEventListener("change", () => { hour = null; q(el, "#slots").innerHTML = ""; q(el, "#go").disabled = true; }); });
-    const pick = (b) => { q(el, "#slots").querySelectorAll(".slot").forEach((x) => x.classList.remove("on")); b.classList.add("on"); hour = Number(b.dataset.h); q(el, "#go").disabled = false; haptic(); };
+    hour = d ? (P.start_hour ?? null) : (pre.hour ?? null);
+    if (pre.amount === 0) q(el, "#amt").value = "0";
+    ["#t", "#pair", "#su", "#date", "#hrs", "#n"].forEach((s) => { const i = q(el, s); if (i) i.addEventListener("change", () => { hour = null; q(el, "#slots").innerHTML = ""; setGo(false); }); });
+    const pick = (b) => { q(el, "#slots").querySelectorAll(".slot").forEach((x) => x.classList.remove("on")); b.classList.add("on"); hour = Number(b.dataset.h); setGo(true); haptic(); };
     q(el, "#find").onclick = async () => {
       const k = val(el, "#kind"), date = val(el, "#date");
       if (!date) return toast("Укажите дату", true);
@@ -123,7 +139,7 @@ async function offerBuilder(pre = {}) {
       }
       q(el, "#slots").querySelectorAll("[data-h]").forEach((b) => { b.onclick = () => pick(b); if (hour != null && Number(b.dataset.h) === hour) pick(b); });
     };
-    if (d) q(el, "#find").click();
+    if (d || (pre.date && pre.hour != null)) q(el, "#find").click();
     q(el, "#go").onclick = async () => {
       if (!student) return toast("Выберите резидента или введите его @ник", true);
       const k = val(el, "#kind"), date = val(el, "#date");
@@ -134,24 +150,20 @@ async function offerBuilder(pre = {}) {
       const body = { id: d ? d.id : undefined, kind: k, params, amount: val(el, "#amt"), note: val(el, "#note"), lead_id: pre.lead_id || (d && d.lead_id) || undefined };
       if (student.id) body.student_id = student.id; else body.username = student.username;
       const pr = await run(() => api("proposal_create", body));
-      draftSheet(pr, student, pre);
+      if (pr) await sendProposal(pr.id, pr);
+    };
+    q(el, "#enr").onclick = async () => {
+      if (!student) return toast("Выберите резидента", true);
+      if (!student.id) return toast("Записать можно только того, кто уже открывал бота или заведён карточкой. Отправьте ему предложение", true);
+      const k = val(el, "#kind"), date = val(el, "#date");
+      const base = { student_id: student.id, teacher_id: val(el, "#t"), start_hour: hour, amount: val(el, "#amt"), lead_id: pre.lead_id };
+      k === "indiv"
+        ? await run(() => api("weekend_lesson_create", { ...base, date, hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") }), "Записано")
+        : await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date }), "Записано, резиденту отправлено уведомление");
+      closeSheet(); renderAdmin();
     };
   });
 }
-function draftSheet(pr, student, pre) {
-  sheet(`<h2>Смета готова</h2>
-    <div class="card"><div class="row between"><b>${PROP_KIND[pr.kind]}</b>${chip(pr.status)}</div>
-      <p class="small">${pr.kind === "subscription" ? `8 уроков, старт ${fdt(pr.slots[0].starts_at)}` : `${fdt(pr.slots[0].starts_at)} – ${ftime(pr.slots[0].ends_at)}`}</p>
-      <p class="small muted">Кому: ${student.id ? esc(uname(student)) : "@" + esc(student.username)}</p></div>
-    <div class="card">${kv((pr.lines || []).map((l) => [esc(l.t), money(l.a)]))}<div class="row between" style="margin-top:8px"><b>Итого</b><b>${money(pr.amount)}</b></div></div>
-    <p class="small muted">После отправки время будет зарезервировано на ${Math.round(((S.settings.proposal || {}).hold_minutes || 120) / 60 * 10) / 10} ч. За 15 минут до конца мы напомним резиденту, он сможет один раз продлить.</p>
-    <button class="btn primary" id="snd">Отправить резиденту</button><button class="btn" id="edt">Изменить</button><button class="btn ghost" id="later">Сохранить черновик</button>`, (el) => {
-    q(el, "#snd").onclick = () => sendProposal(pr.id);
-    q(el, "#edt").onclick = () => offerBuilder({ draft: pr, student, kind: pr.kind, lead_id: pre && pre.lead_id });
-    q(el, "#later").onclick = () => { closeSheet(); toast("Черновик сохранён в «Обсуждении»"); renderAdmin(); };
-  });
-}
-
 // ---------- темы индивов (настройки) ----------
 async function topicsSettings(box) {
   const cat = { topics: [], ...(await api("indiv_catalog", { all: true }).catch(() => ({}))) };

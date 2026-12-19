@@ -143,8 +143,7 @@ function leadCard(x, stage) {
     <p class="small muted">${fdt(x.created_at)}</p>
     <label>Заметка менеджера</label><textarea data-note="${x.id}">${esc(x.manager_note || "")}</textarea>
     <div class="row wrap" style="margin-top:8px">
-      ${stage !== "closed" ? `<button class="btn sm primary" data-lofr="${x.id}">Собрать предложение</button>` : ""}
-      ${x.user && stage !== "closed" && x.type !== "rental" ? `<button class="btn sm" data-lenr="${x.id}">Записать</button>` : ""}
+      ${stage !== "closed" ? `<button class="btn sm primary" data-lofr="${x.id}">Оформить запись</button>` : ""}
       ${stage === "new" ? `<button class="btn sm" data-lst="${x.id}" data-to="contacted">В обсуждение</button>` : ""}
       ${stage === "closed" ? `<button class="btn sm" data-lst="${x.id}" data-to="contacted">Вернуть в работу</button>` : `<button class="btn sm danger" data-lst="${x.id}" data-to="lost">Отказ</button>`}
       <button class="btn sm ghost" data-lnote="${x.id}">Сохранить заметку</button></div></div>`;
@@ -154,10 +153,6 @@ function bindLeads(box, leads) {
   box.querySelectorAll("[data-lst]").forEach((b) => b.onclick = async () => { const id = b.dataset.lst; await run(() => api("lead_update", { id, status: b.dataset.to, manager_note: note(id) }), b.dataset.to === "lost" ? "Перенесено в отказы" : "Готово"); renderAdmin(); });
   box.querySelectorAll("[data-lnote]").forEach((b) => b.onclick = async () => { const id = b.dataset.lnote; await run(() => api("lead_update", { id, manager_note: note(id) }), "Заметка сохранена"); });
   box.querySelectorAll("[data-lofr]").forEach((b) => b.onclick = () => { const x = leads.find((y) => y.id === b.dataset.lofr); offerBuilder({ student: x.user, lead_id: x.id, kind: LEAD_KIND[x.type] || "subscription" }); });
-  box.querySelectorAll("[data-lenr]").forEach((b) => b.onclick = () => {
-    const x = leads.find((y) => y.id === b.dataset.lenr);
-    enrollSheet({ student: x.user, lead_id: x.id, kind: x.type === "trial" ? "trial" : x.type === "weekend_lesson" ? "weekend" : "subscription" });
-  });
 }
 
 // ---------- карточки Обучения / Индивов / Аренды ----------
@@ -220,8 +215,7 @@ async function aPipe(box, stage, group) {
   const kinds = REFUND_KINDS[group];
   const [d, refunds] = await Promise.all([api("pipeline", { group, stage }), stage === "closed" ? api("refunds_list", { all: true }) : []]);
   const leads = d.leads || [], subs = d.subs || [], lessons = d.lessons || [], rents = d.rentals || [], props = d.proposals || [], reqs = d.requests || [];
-  const enrollBtn = group !== "rent" && stage !== "closed" ? `<button class="btn primary" id="new">+ Записать на урок</button>` : "";
-  let html = enrollBtn + (stage !== "closed" ? `<button class="btn ${enrollBtn ? "" : "primary"}" id="newOffer">+ Собрать предложение</button>` : "");
+  let html = stage !== "closed" ? `<button class="btn primary" id="new">+ Новая запись</button>` : "";
   if (stage === "new") {
     html += section("Заявки", leads.map((x) => leadCard(x, stage)).join(""));
     html += section("Бронь ждёт оплаты", rents.map((r) => rentCard(r, stage)).join(""));
@@ -248,8 +242,7 @@ async function aPipe(box, stage, group) {
     html += section("Предложения без ответа", props.map(propCard).join(""), props.length || null);
   }
   box.innerHTML = html;
-  const nb = q(box, "#new"); if (nb) nb.onclick = () => enrollSheet({ kind: group === "indiv" ? "weekend" : undefined });
-  const no = q(box, "#newOffer"); if (no) no.onclick = () => offerBuilder({ kind: { course: "subscription", indiv: "indiv", rent: "rental" }[group] });
+  const nb = q(box, "#new"); if (nb) nb.onclick = () => offerBuilder({ kind: { course: "subscription", indiv: "indiv", rent: "rental" }[group] });
   bindOffers(box, props, reqs);
   bindLeads(box, leads); bindPayActions(box); bindRefunds(box);
   box.querySelectorAll("[data-scx]").forEach((b) => {
@@ -330,81 +323,17 @@ async function aHome(box) {
       <div class="stat tap" data-go="report:income"><span class="muted small">Доход</span><b>${money(fin.income.net)}</b></div>
       <div class="stat tap" data-go="report:expense"><span class="muted small">Расход</span><b>${money(fin.expense.total)}</b></div></div>
       <div class="stat tap" data-go="report:profit" style="margin-top:10px"><span class="muted small">Прибыль</span><b style="color:${fin.profit < 0 ? "var(--danger)" : "var(--accent)"}">${money(fin.profit)}</b></div>` : ""}
-    <button class="btn primary" id="new" style="margin-top:14px">+ Записать на урок</button>
+    <button class="btn primary" id="new" style="margin-top:14px">+ Новая запись</button>
     <h2>Сегодня</h2>
     ${(d.today_lessons || []).map((l) => `<div class="card"><div class="row between"><b>${ftime(l.starts_at)}</b>${chip(l.status)}</div><p>${esc(uname(l.student))} → ${esc(l.teacher && l.teacher.display_name)}</p><p class="small muted">${l.setup ? esc(l.setup.name) : ""}</p></div>`).join("")}
     ${(d.today_rentals || []).map((r) => `<div class="card"><div class="row between"><b>Аренда ${ftime(r.starts_at)}–${ftime(r.ends_at)}</b>${chip(r.status)}</div><p>${esc(uname(r.renter))}${r.setup ? ` <span class="small muted">· ${esc(r.setup.name)}</span>` : ""}</p></div>`).join("")}
     ${!(d.today_lessons || []).length && !(d.today_rentals || []).length ? `<p class="muted">Сегодня пусто.</p>` : ""}`;
   box.querySelectorAll("[data-go]").forEach((b) => b.onclick = () => { const [g, s] = b.dataset.go.split(":"); adminGo(g, s); });
-  q(box, "#new").onclick = () => enrollSheet({});
+  q(box, "#new").onclick = () => offerBuilder({});
 }
 
-// ---------- запись на урок ----------
-async function enrollSheet(pre) {
-  const teachers = (await api("teachers_admin_list")).filter((t) => t.active);
-  let student = pre.student || null, hour = null;
-  sheet(`<h2>Запись на урок</h2>
-    <label>Резидент</label><div id="stu"></div>
-    <label>Что</label><select id="kind"><option value="subscription">Абонемент 8 уроков</option><option value="trial">Пробный урок</option><option value="weekend">Индив (только Пт–Вс)</option></select>
-    <label>Преподаватель</label><select id="t">${teachers.map((t) => `<option value="${t.user_id}">${esc(t.display_name)}${t.setup ? " · " + esc(t.setup.name) : ""}</option>`).join("")}</select>
-    <div id="pairBox"><label>Дни</label><select id="pair"><option value="mon_wed">Пн + Ср</option><option value="tue_thu">Вт + Чт</option></select></div>
-    <label id="dl">Начать с</label><input type="date" id="date" value="${localDate()}">
-    <button class="btn" id="find">Найти свободное время</button><div id="slots"></div>
-    <div id="wkBox" style="display:none"><h3 style="margin-top:14px">Индив: условия</h3>
-      <label>Длительность</label><select id="hrs">${[1, 1.5, 2, 3].map((h) => `<option value="${h}" ${Math.abs(h - S.settings.schedule.lesson_minutes / 60) < 0.01 ? "selected" : ""}>${hrsTxt(h)}</option>`).join("")}</select>
-      <label>Перенос: сколько раз можно (0 — нельзя)</label><input id="xm" type="number" min="0" max="10" value="${(S.settings.policy || {}).indiv_xfer_max ?? 1}">
-      <label>Штраф за перенос, % от стоимости</label><input id="xp" type="number" min="0" max="100" value="${(S.settings.policy || {}).indiv_xfer_pct ?? 0}">
-      <label>Макс. срок переноса: новая дата не позже чем через, дн.</label><input id="xd" type="number" min="0" max="90" value="${(S.settings.policy || {}).indiv_xfer_days ?? 14}"></div>
-    <label>Сумма к оплате, ₸ (пусто — по прайсу, 0 — бесплатно)</label><input id="amt" type="number" placeholder="по прайсу">
-    <button class="btn primary" id="go" disabled>Записать</button>`, (el) => {
-    if (!teachers.length) q(el, "#slots").innerHTML = `<p style="color:var(--danger)">Сначала добавьте преподавателя: Команда → Преподаватели.</p>`;
-    const drawStu = () => {
-      q(el, "#stu").innerHTML = student ? `<div class="row between card" style="margin:0"><span>${esc(uname(student))}</span><button class="btn sm ghost" id="chg">Сменить</button></div>`
-        : `<input id="sq" placeholder="Имя, @username или телефон"><div id="sr"></div>`;
-      if (student) { q(el, "#chg").onclick = () => { student = null; drawStu(); }; return; }
-      let tmo; q(el, "#sq").oninput = () => { clearTimeout(tmo); tmo = setTimeout(async () => {
-        const r = await api("users_list", { q: val(el, "#sq") });
-        q(el, "#sr").innerHTML = r.slice(0, 8).map((u) => `<div class="list-item tap" data-u="${u.id}">${esc(uname(u))} ${u.username ? "@" + esc(u.username) : ""}${noTgChip(u)}</div>`).join("") || `<p class="small muted">Не найдено.</p>`;
-        q(el, "#sr").insertAdjacentHTML("beforeend", `<button class="btn sm ghost" id="mk">+ Нет в списке — завести без Telegram</button>`);
-        q(el, "#mk").onclick = () => {
-          const typed = val(el, "#sq").trim(), isPhone = /^[+\d][\d\s()-]{5,}$/.test(typed);
-          q(el, "#sr").innerHTML = `<div class="card" style="margin:8px 0 0"><p class="small muted">Карточка человека без бота. Telegram можно привязать позже: Команда → Доступы.</p>
-            <label>Имя</label><input id="cfn" value="${isPhone ? "" : esc(typed)}"><label>Телефон</label><input id="cph" inputmode="tel" placeholder="+7 ..." value="${isPhone ? esc(typed) : ""}">
-            <button class="btn sm primary" id="cgo">Создать и выбрать</button></div>`;
-          q(el, "#cgo").onclick = async () => {
-            if (!val(el, "#cfn").trim()) return toast("Укажите имя", true);
-            const r = await run(() => api("user_card_create", { first_name: val(el, "#cfn"), phone: val(el, "#cph") }), "Карточка создана");
-            student = r.user; drawStu();
-          };
-        };
-        q(el, "#sr").querySelectorAll("[data-u]").forEach((d) => d.onclick = () => { student = r.find((u) => u.id === d.dataset.u); drawStu(); });
-      }, 300); };
-    };
-    drawStu();
-    if (pre.kind) q(el, "#kind").value = pre.kind;
-    if (pre.date) q(el, "#date").value = pre.date;
-    if (pre.amount === 0) q(el, "#amt").value = "0";
-    const syncKind = () => { const k = val(el, "#kind"); q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#wkBox").style.display = k === "weekend" ? "" : "none"; q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата"; hour = null; q(el, "#slots").innerHTML = ""; q(el, "#go").disabled = true; };
-    q(el, "#kind").onchange = syncKind; syncKind();
-    q(el, "#find").onclick = async () => {
-      const k = val(el, "#kind");
-      if (k === "weekend" && !S.settings.schedule.rental_days.includes(wd(val(el, "#date")))) return toast("Индив можно поставить только в Пт–Вс", true);
-      const r = await run(() => api("free_slots", { teacher_id: val(el, "#t"), kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date"), hours: val(el, "#hrs") }));
-      q(el, "#slots").innerHTML = (k === "subscription" ? `<p class="small muted">Даты: ${r.slots[0].dates.map((d) => fdate(d).slice(0, 5)).join(", ")}</p>` : "")
-        + `<div class="slots">${r.slots.map((s) => `<button class="slot ${s.ok ? "" : "off"}" data-h="${s.hour}" ${s.ok ? "" : "disabled"} title="${(s.conflicts || []).join(", ")}">${s.hour}:00</button>`).join("")}</div>`;
-      if (pre.hour != null) { const hb = q(el, `#slots [data-h="${pre.hour}"]:not([disabled])`); if (hb) { hour = pre.hour; hb.classList.add("on"); q(el, "#go").disabled = false; } }
-      q(el, "#slots").querySelectorAll("[data-h]").forEach((b) => b.onclick = () => { hour = Number(b.dataset.h); q(el, "#slots").querySelectorAll(".slot").forEach((x) => x.classList.remove("on")); b.classList.add("on"); q(el, "#go").disabled = false; });
-    };
-    q(el, "#go").onclick = async () => {
-      if (!student) return toast("Выберите резидента", true);
-      const k = val(el, "#kind");
-      const base = { student_id: student.id, teacher_id: val(el, "#t"), start_hour: hour, amount: val(el, "#amt"), lead_id: pre.lead_id };
-      if (k === "weekend") await run(() => api("weekend_lesson_create", { ...base, date: val(el, "#date"), hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") }), "Записано");
-      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: val(el, "#date"), date: val(el, "#date") }), "Записано, резиденту отправлено уведомление");
-      closeSheet(); renderAdmin();
-    };
-  });
-}
+// ---------- запись на урок: то же окно, что и «Новая запись» ----------
+function enrollSheet(pre) { return offerBuilder({ ...pre, kind: pre.kind === "weekend" ? "indiv" : pre.kind }); }
 
 // ---------- отмены ----------
 function cancelSheet({ title, text, payment, suggest, hint, go, grp }) {

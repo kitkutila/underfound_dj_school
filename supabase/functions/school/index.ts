@@ -7,7 +7,7 @@ import { handleBot } from "./bot.ts";
 import { handleCron } from "./cron.ts";
 import { finActions, payrollFor } from "./fin.ts";
 import { payoutActions } from "./payouts.ts";
-import { merchActions, recomputeStock } from "./merch.ts";
+import { merchActions, merchPhotos, merchPhotoSave, recomputeStock } from "./merch.ts";
 import { peopleActions } from "./people.ts";
 import { profileActions } from "./profile.ts";
 import { publicActions, sessionUser } from "./auth.ts";
@@ -584,7 +584,8 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data } = await db.from("products").select("*").eq("active", true).or("stock.is.null,stock.gt.0").order("category").order("sort");
     const vids = (data ?? []).filter((x: any) => x.has_variants).map((x: any) => x.id);
     const { data: vs } = vids.length ? await db.from("merch_variants").select("id,product_id,color,size,qty").in("product_id", vids).gt("qty", 0) : { data: [] };
-    return (data ?? []).map((x: any) => x.has_variants ? { ...x, variants: (vs ?? []).filter((v: any) => v.product_id === x.id) } : x);
+    const photos = await merchPhotos(vids);
+    return (data ?? []).map((x: any) => x.has_variants ? { ...x, variants: (vs ?? []).filter((v: any) => v.product_id === x.id), photos: photos[x.id] ?? {} } : x);
   },
   async product_buy({ user, p }) {
     const { data: pr } = await db.from("products").select("*").eq("id", p.id).eq("active", true).maybeSingle();
@@ -1107,6 +1108,16 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const vids = (data ?? []).map((x: any) => x.variant_id).filter(Boolean);
     const { data: vs } = vids.length ? await db.from("merch_variants").select("id,color,size").in("id", vids) : { data: [] };
     return (data ?? []).map((x: any) => ({ ...x, product: (prs ?? []).find((y: any) => y.id === x.ref_id) ?? null, variant: (vs ?? []).find((v: any) => v.id === x.variant_id) ?? null }));
+  },
+  /** Фото цвета мерча: админ или фаундер загружает снимок (заменяет прежний) */
+  async merch_photo_set({ user, p }) {
+    need(user, "admin", "owner");
+    if (!p.file) fail("Выберите фото");
+    if (!String(p.mime ?? "").startsWith("image/")) fail("Нужна картинка");
+    const path = `merch/${String(p.product_id).slice(0, 36)}/${Date.now()}.${extOf(p.mime)}`;
+    await uploadFile(path, p.file, p.mime);
+    await merchPhotoSave(String(p.product_id), String(p.color ?? ""), path, user.id);
+    return { ok: true };
   },
   /** Чек к записи о затрате: прикрепляет тот, кто внёс запись, или фаундер */
   async expense_receipt_set({ user, p }) {

@@ -70,6 +70,7 @@ const AUDIT: Record<string, Rule> = {
   merch_receive: { cat: "shop", label: ({ p }) => `Приход мерча: ${p.kind ?? ""} ${p.color ?? ""}`.trim() },
   merch_cost_set: { cat: "shop", label: "Введена себестоимость партии мерча" },
   merch_writeoff: { cat: "shop", label: ({ p }) => `Списан мерч: ${p.reason === "gift" ? "подарок" : p.reason === "self" ? "себе" : "другое"}` },
+  merch_photo_set: { cat: "shop", label: "Загружено фото мерча" },
   merch_variant_adjust: { cat: "shop", label: "Поправлен остаток мерча" },
   product_upsert: { cat: "shop", label: ({ p }) => (p.id ? "Изменён товар" : "Добавлен товар") },
   // Сертификаты

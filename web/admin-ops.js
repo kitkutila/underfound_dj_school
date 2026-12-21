@@ -114,7 +114,7 @@ async function merchBlock() {
   return `<div class="row wrap"><button class="btn primary" id="mrAdd">+ Приход</button></div>
     <h3 style="margin-top:14px">Склад мерча <span class="muted">${stock.length}</span></h3>
     ${stock.map((x) => `<details class="card" data-k="mr-${x.id}" ${isOpen("mr-" + x.id) ? "open" : ""}><summary>${esc(x.title)} · ${money(x.price)} · <b>${x.stock} шт.</b>${x.active ? "" : ' <span class="chip warn">скрыт</span>'}</summary>
-      ${byColor(x).map(([c, vs]) => `<div class="list-item"><b>${esc(c)}</b><div class="row wrap" style="margin-top:6px">${vs.map((v) => `<button class="btn sm ${v.qty ? "" : "ghost"}" data-va="${v.id}">${esc(v.size)}: <b>${v.qty}</b></button>`).join("")}</div></div>`).join("")}
+      ${byColor(x).map(([c, vs]) => `<div class="list-item"><div class="row between"><b>${esc(c)}</b><span class="row" style="gap:8px">${x.photos && x.photos[c] ? `<img src="${esc(x.photos[c])}" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:8px">` : `<span class="chip warn">нет фото</span>`}<button class="btn sm ghost" data-ph="${x.id}|${esc(c)}">${x.photos && x.photos[c] ? "Заменить фото" : "Добавить фото"}</button></span></div><div class="row wrap" style="margin-top:6px">${vs.map((v) => `<button class="btn sm ${v.qty ? "" : "ghost"}" data-va="${v.id}">${esc(v.size)}: <b>${v.qty}</b></button>`).join("")}</div></div>`).join("")}
       ${F ? `<button class="btn sm ghost" data-pe="${x.id}" data-var="1">Цена и показ на витрине</button>` : ""}
       ${!x.active && !F ? `<p class="small muted">Цену продажи назначает фаундер.</p>` : ""}</details>`).join("") || empty("Приходов пока не было. Нажмите «+ Приход».")}
     ${F && wos.length ? `<details class="card" data-k="mr-wo" ${isOpen("mr-wo") ? "open" : ""}><summary>Списания (${wos.length})</summary>${wos.map((w) => `<div class="list-item"><div class="row between"><span>${esc(w.title)} · ${esc(w.color)} · ${esc(w.size)} × ${w.qty}</span><span class="chip">${WR[w.reason]}</span></div><p class="small muted">${fdt(w.created_at)}${w.comment ? " · " + esc(w.comment) : ""}${w.cost != null ? ` · себестоимость ${money(w.cost)}` : ""}</p></div>`).join("")}</details>` : ""}
@@ -126,6 +126,11 @@ async function merchBlock() {
 }
 function bindMerch(box) {
   q(box, "#mrAdd").onclick = () => receiveSheet();
+  box.querySelectorAll("[data-ph]").forEach((b) => b.onclick = async () => {
+    const [pid, color] = b.dataset.ph.split("|"), f = await pickFile("image/*"); if (!f) return;
+    toast("Загружаем фото…");
+    await run(() => api("merch_photo_set", { product_id: pid, color, file: f.data, mime: f.mime }), "Фото сохранено"); renderAdmin();
+  });
   box.querySelectorAll("[data-va]").forEach((b) => b.onclick = () => {
     const v = MERCH.stock.flatMap((x) => x.variants.map((y) => ({ ...y, title: MERCH.stock.find((s) => s.id === x.id).title }))).find((y) => y.id === b.dataset.va);
     sheet(`<h2>Остаток</h2><p>${esc(v.title)} · ${esc(v.color)} · ${esc(v.size)}</p>${v.cost != null ? `<p class="small muted">Себестоимость штуки: ${money(v.cost)}</p>` : ""}
@@ -156,6 +161,7 @@ async function receiveSheet(preset) {
     <label>Тип</label><input id="mk" list="dlk" value="${esc(pr.kind || "")}" placeholder="Футболка, Худи…" autocomplete="off">${dl("dlk", o.kinds)}
     <label>Модель / принт</label><input id="mm" list="dlm" value="${esc(pr.model || "")}" placeholder="Большой лого, литка…" autocomplete="off"><span id="dlmw"></span>
     <label>Цвет</label><input id="mc" list="dlc" value="" placeholder="Чёрный, белый…" autocomplete="off">${dl("dlc", o.colors)}
+    <label>Фото этого цвета</label><div class="row wrap"><button class="btn sm" id="phb">Прикрепить фото</button><span class="small muted" id="phn">Без фото на витрине будет пустая карточка</span></div>
     <label>Сколько штук каждого размера</label>
     <div class="grid2">${o.sizes.map((s) => `<div class="row between" style="gap:8px"><b style="min-width:44px">${esc(s)}</b><input type="number" min="0" inputmode="numeric" data-sz="${esc(s)}" placeholder="0"></div>`).join("")}</div>
     <p class="small muted">Пустые размеры пропускаются. Нужен другой размер — впишите его: <input id="nsz" placeholder="например, 3XL" style="width:120px"> <button class="btn sm ghost" id="nszb">Добавить</button></p>
@@ -164,6 +170,8 @@ async function receiveSheet(preset) {
     <button class="btn primary" id="go">Записать приход</button><button class="btn ghost" id="go2">Записать и добавить ещё цвет</button>`, (el) => {
     const upd = () => { const k = val(el, "#mk").toLowerCase(); q(el, "#dlmw").innerHTML = dl("dlm", o.models.filter((m) => !k || (m.kind || "").toLowerCase() === k).map((m) => m.model)); };
     q(el, "#mk").oninput = upd; upd();
+    let photo = null;
+    q(el, "#phb").onclick = async () => { const f = await pickFile("image/*"); if (f) { photo = f; q(el, "#phn").textContent = "Фото выбрано"; } };
     q(el, "#nszb").onclick = () => {
       const s = val(el, "#nsz").trim().toUpperCase(); if (!s || el.querySelector(`[data-sz="${CSS.escape(s)}"]`)) return;
       const d = document.createElement("div"); d.className = "row between"; d.style.gap = "8px"; d.innerHTML = `<b style="min-width:44px">${esc(s)}</b><input type="number" min="0" inputmode="numeric" data-sz="${esc(s)}" placeholder="0">`;
@@ -175,6 +183,7 @@ async function receiveSheet(preset) {
       const pe = q(el, "#mp"); if (pe && pe.value !== "") p.price = pe.value;
       const r = await run(() => api("merch_receive", p), "Приход записан");
       if (!r) return;
+      if (photo) await run(() => api("merch_photo_set", { product_id: r.product_id, color: p.color, file: photo.data, mime: photo.mime }));
       closeSheet(); renderAdmin();
       if (again) setTimeout(() => receiveSheet({ kind: p.kind, model: p.model }), 150);
     };

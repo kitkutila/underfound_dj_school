@@ -405,7 +405,7 @@ async function renderShop() {
 function productsSheet(title, items) {
   const colors = (x) => [...new Set((x.variants || []).map((v) => v.color))];
   sheet(`<h2>${title}</h2>${items.map((x) => `<div class="card" data-pid="${x.id}">
-      ${x.image_url ? `<img src="${esc(x.image_url)}" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;margin-bottom:10px">` : ""}
+      ${x.image_url || (x.photos && Object.values(x.photos)[0]) ? `<img data-img src="${esc(x.image_url || Object.values(x.photos)[0])}" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;margin-bottom:10px">` : ""}
       <div class="row between"><h3 style="margin:0">${esc(x.title)}</h3><b>${money(x.price)}</b></div>
       ${x.description ? `<p class="small muted">${esc(x.description)}</p>` : ""}
       ${x.variants ? `<div class="grid2"><div><label>Цвет</label><select data-col><option value="">Выберите</option>${colors(x).map((c) => `<option>${esc(c)}</option>`).join("")}</select></div>
@@ -415,6 +415,7 @@ function productsSheet(title, items) {
       const x = items.find((i) => i.id === card.dataset.pid), col = q(card, "[data-col]"), siz = q(card, "[data-siz]"), buy = q(card, "[data-buy]");
       if (!x.variants) return;
       col.onchange = () => {
+        const im = q(card, "[data-img]"), ph = x.photos && x.photos[col.value]; if (im && ph) im.src = ph;
         const vs = x.variants.filter((v) => v.color === col.value);
         siz.disabled = !vs.length; buy.disabled = true;
         siz.innerHTML = vs.length ? `<option value="">Выберите</option>` + vs.map((v) => `<option value="${v.id}">${esc(v.size)}</option>`).join("") : `<option value="">Сначала цвет</option>`;

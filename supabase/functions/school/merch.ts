@@ -20,6 +20,26 @@ export async function recomputeStock(productId: string) {
   const { data } = await db.from("merch_variants").select("qty").eq("product_id", productId);
   await db.from("products").update({ stock: sum((data ?? []).map((x: any) => x.qty)) }).eq("id", productId);
 }
+/** Фото по цветам: { товар: { цвет: временная ссылка } } */
+export async function merchPhotos(productIds: string[]): Promise<Record<string, Record<string, string>>> {
+  const out: Record<string, Record<string, string>> = {};
+  if (!productIds.length) return out;
+  const { data } = await db.from("merch_photos").select("product_id,color,path").in("product_id", productIds);
+  for (const x of data ?? []) {
+    const { data: s } = await db.storage.from("school-files").createSignedUrl(x.path, 3600);
+    if (s?.signedUrl) (out[x.product_id] ||= {})[x.color] = s.signedUrl;
+  }
+  return out;
+}
+/** Сохраняет путь к загруженному фото цвета (файл кладёт index.ts) */
+export async function merchPhotoSave(productId: string, color: string, path: string, by: string) {
+  const { data: pr } = await db.from("products").select("id").eq("id", productId).eq("has_variants", true).maybeSingle();
+  if (!pr) fail("Товар не найден", 404);
+  const { data: vs } = await db.from("merch_variants").select("color").eq("product_id", productId);
+  const col = (vs ?? []).find((v: any) => eq(v.color, color))?.color ?? clean(color);
+  await db.from("merch_photos").upsert({ product_id: productId, color: col, path, created_by: by }, { onConflict: "product_id,color" });
+  return col;
+}
 async function owners(): Promise<string[]> {
   const { data } = await db.from("users").select("id").contains("roles", ["owner"]);
   return (data ?? []).map((x: any) => x.id);
@@ -84,8 +104,9 @@ export const merchActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const owner = has(user, "owner");
     const { data: prods } = await db.from("products").select("*").eq("has_variants", true).order("created_at", { ascending: false });
     const { data: vs } = await db.from("merch_variants").select("*");
+    const photos = await merchPhotos((prods ?? []).map((x: any) => x.id));
     return (prods ?? []).map((x: any) => ({
-      id: x.id, title: x.title, kind: x.kind, model: x.model, price: x.price, active: x.active, description: x.description, image_url: x.image_url,
+      photos: photos[x.id] ?? {}, id: x.id, title: x.title, kind: x.kind, model: x.model, price: x.price, active: x.active, description: x.description, image_url: x.image_url,
       stock: sum((vs ?? []).filter((v: any) => v.product_id === x.id).map((v: any) => v.qty)),
       variants: (vs ?? []).filter((v: any) => v.product_id === x.id).sort((a: any, b: any) => a.color.localeCompare(b.color) || sizeKey(a.size) - sizeKey(b.size))
         .map((v: any) => ({ id: v.id, color: v.color, size: v.size, qty: v.qty, cost: owner ? v.cost : undefined })),

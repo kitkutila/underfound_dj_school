@@ -11,7 +11,7 @@ const LEAD_HOURS = 24;   // первый урок не раньше чем че�
 const SEARCH_DAYS = 21;  // ищем дату старта в пределах трёх недель
 const LESSONS = 8;
 
-type Combo = { amount: number; teacher_id: string; teacher: string; setup_id: string; setup: string; setup_kind: string | null; levels: string[]; day_pair: string; hour: number; start_date: string; load: number; contested?: boolean };
+type Combo = { amount: number; teacher_id: string; teacher: string; setup_id: string | null; setup: string; setup_kind: string | null; levels: string[]; day_pair: string; hour: number; start_date: string; load: number; contested?: boolean };
 type Sel = { days: string | null; hour: number | null; teacher: string | null; level: string | null; setup: string | null };
 
 /** Бесплатные брони без предоплаты: время за ними держится, но другой ученик может встать в очередь на него */
@@ -41,9 +41,8 @@ export async function buildCombos(s: any, H: any, count = LESSONS): Promise<Comb
   const hours: number[] = H.startHours(s);
   const out: Combo[] = [];
   for (const t of ts ?? []) {
-    const setup = t.setup_id ? setups.get(t.setup_id) : null;
     const windows = (av ?? []).filter((a: any) => a.teacher_id === t.user_id);
-    if (!setup || !setup.active || windows.length === 0) continue; // без сетапа и без окон записать нельзя
+    if (windows.length === 0) continue; // без окон доступности записать нельзя
     const free = (d: string, h: number) => windows.some((a: any) => a.weekday === weekdayOf(d) && a.start_hour <= h && a.end_hour >= h + slotH) && H.lessonFree(s, busySoft, t.user_id, t.setup_id, localToUtc(d, h));
     const load = (busy.lessons ?? []).filter((l: any) => l.teacher_id === t.user_id).length;
     for (const pair of Object.keys(PAIR_DAYS)) for (const h of hours) {
@@ -52,7 +51,7 @@ export async function buildCombos(s: any, H: any, count = LESSONS): Promise<Comb
         if (!PAIR_DAYS[pair].includes(weekdayOf(d)) || localToUtc(d, h).getTime() < earliest) continue;
         const dates: string[] = H.pairDates(pair, d, count);
         if (dates.length === count && dates.every((x) => free(x, h))) {
-          out.push({ amount: subPrice(s, t), teacher_id: t.user_id, teacher: t.display_name ?? "Преподаватель", setup_id: setup.id, setup: setup.name, setup_kind: setup.kind ?? null, levels: t.levels ?? [], day_pair: pair, hour: h, start_date: d, load, contested: soft.size > 0 && !dates.every((x) => H.lessonFree(s, busy, t.user_id, t.setup_id, localToUtc(x, h))) });
+          out.push({ amount: subPrice(s, t), teacher_id: t.user_id, teacher: t.display_name ?? "Преподаватель", setup_id: null, setup: "", setup_kind: null, levels: t.levels ?? [], day_pair: pair, hour: h, start_date: d, load, contested: soft.size > 0 && !dates.every((x) => H.lessonFree(s, busy, t.user_id, t.setup_id, localToUtc(x, h))) });
           break;
         }
       }

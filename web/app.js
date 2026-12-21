@@ -908,7 +908,7 @@ function equipmentSheet() {
 // ================= ПРЕПОДАВАТЕЛЬ =================
 async function renderTeacher() {
   loading();
-  const [d, offers, cat] = await Promise.all([api("teacher_home"), api("indiv_offers_my").catch(() => []), api("indiv_catalog").catch(() => ({ topics: [] }))]);
+  const [d, offers, cat, pend, prefs] = await Promise.all([api("teacher_home"), api("indiv_offers_my").catch(() => []), api("indiv_catalog").catch(() => ({ topics: [] })), api("notif_pending").catch(() => []), api("notif_prefs_get").catch(() => ({}))]);
   const now = Date.now();
   const ls = d.lessons || [];
   const toMark = ls.filter((l) => l.status === "scheduled" && new Date(l.starts_at).getTime() < now);
@@ -916,9 +916,9 @@ async function renderTeacher() {
   const byDay = {}; for (const l of upcoming) (byDay[fday(l.starts_at)] ||= []).push(l);
   const lessonCard = (l) => `<div class="card tap" data-l="${l.id}"><div class="row between"><b>${ftime(l.starts_at)}</b>${chip(l.status)}</div>
     <p>${esc(uname(l.student))}${ulink(l.student)}</p><p class="small muted">${l.setup ? esc(l.setup.name) : ""}</p></div>`;
-  const mySetup = (S.info.setups || []).find((x) => d.teacher && x.id === d.teacher.setup_id);
+  const pendHtml = pend.length ? `<h2>Нужно подтвердить</h2>${pend.map((n) => `<div class="card"><p class="pre">${n.text.replace(/<[^>]+>/g, "")}</p><p class="small muted">${fdt(n.created_at)}</p><button class="btn sm primary" data-nack="${n.id}">Подтверждаю</button></div>`).join("")}` : "";
   $app.innerHTML = `<h1>Кабинет преподавателя</h1>
-    <div class="card row between"><div><span class="small muted">Мой сетап</span><br><b>${mySetup ? esc(mySetup.name) : "не выбран"}</b></div><button class="btn sm ${mySetup ? "ghost" : "primary"}" id="setup">${mySetup ? "Изменить" : "Выбрать"}</button></div>
+    ${pendHtml}
     <div class="grid2"><div class="stat"><span class="muted small">Уроков в этом месяце</span><b>${d.month_lessons}</b></div>
     <div class="stat"><span class="muted small">К выплате${d.pay_pct != null ? ` · ${d.pay_pct}% абонемент, ${money(d.private_fee)} частный урок` : ""}</span><b>${money(d.month_payout)}</b></div></div>
     ${teacherOffersHtml(offers)}
@@ -930,17 +930,16 @@ async function renderTeacher() {
     <div class="grid2"><button class="btn" id="hin">Приёмка кабинета</button><button class="btn" id="hout">Сдача кабинета</button></div>
     <button class="btn" id="eq">Запрос по оборудованию</button>
     <button class="btn ghost" id="av">Мои окна (курс и индивы)</button>
+    <h2>Уведомления</h2>
+    <label class="check"><input type="checkbox" id="npEmail" ${prefs.email_dup ? "checked" : ""}> <span>Дублировать важное на почту${prefs.email ? " (" + esc(prefs.email) + ")" : " (почта не указана: добавьте в профиле)"}</span></label>
+    <label class="check"><input type="checkbox" id="npNight" ${prefs.quiet_night ? "checked" : ""}> <span>Не беспокоить ночью (23:00–09:00): обычные ждут утра, важные приходят без звука</span></label>
     ${teacherTopicsHtml(cat.topics || [], d.topic_ids || (d.teacher && d.teacher.topic_ids) || [], S.settings.schedule.rental_days.some((w) => (d.availability || []).some((a) => a.weekday === w)))}`;
   bindTeacherOffers($app, offers, renderTeacher); bindTeacherTopics($app);
   $app.querySelectorAll("[data-mark]").forEach((b) => b.onclick = async () => { await run(() => api("lesson_mark", { lesson_id: b.dataset.mark, status: b.dataset.s }), "Отмечено"); renderTeacher(); });
   $app.querySelectorAll("[data-l]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); lessonSheet(ls.find((x) => x.id === b.dataset.l)); });
-  q($app, "#setup").onclick = () => {
-    const list = S.info.setups || [];
-    sheet(`<h2>Мой сетап</h2><p class="small muted">На нём будут проходить новые уроки. Уже назначенные уроки остаются на прежнем сетапе.</p>
-      ${list.map((x) => `<button class="btn ${d.teacher && x.id === d.teacher.setup_id ? "primary" : ""}" data-ms="${x.id}" style="text-align:left"><b>${esc(x.name)}</b>${x.description ? `<br><span class="small" style="opacity:.7">${esc(x.description)}</span>` : ""}</button>`).join("") || `<p class="muted">Сетапы ещё не добавлены администратором.</p>`}`, (el) => {
-      el.querySelectorAll("[data-ms]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_set_setup", { setup_id: b.dataset.ms }), "Сетап выбран"); closeSheet(); renderTeacher(); });
-    });
-  };
+  $app.querySelectorAll("[data-nack]").forEach((b) => b.onclick = async () => { await run(() => api("notif_ack", { id: b.dataset.nack }), "Подтверждено"); renderTeacher(); });
+  q($app, "#npEmail").onchange = (e) => run(() => api("notif_prefs_set", { email_dup: e.target.checked }), "Сохранено");
+  q($app, "#npNight").onchange = (e) => run(() => api("notif_prefs_set", { quiet_night: e.target.checked }), "Сохранено");
   q($app, "#hin").onclick = () => handoverSheet("checkin", {});
   q($app, "#hout").onclick = () => handoverSheet("checkout", {});
   q($app, "#eq").onclick = equipmentSheet;
@@ -1229,6 +1228,8 @@ async function acceptInvite(code) {
     const [me, info] = await Promise.all([api("me"), api("info")]);
     S.me = me.user; S.teacher = me.teacher; S.settings = me.settings; S.contacts = me.contacts || {}; S.info = info;
     const rs = myRoles();
+    const nid = new URLSearchParams(location.search).get("n"); // открыто из уведомления: засчитываем прочтение
+    if (nid) api("notif_open", { id: nid }).catch(() => {});
     const go = new URLSearchParams(location.search).get("go");
     const staffRole = go ? rs.find((r) => ["owner", "admin"].includes(r)) : null; // ссылка из уведомления открывает панель сразу, без выбора роли
     if (staffRole) startRole(staffRole); else if (rs.length > 1) rolePicker(); else startRole(rs[0]);

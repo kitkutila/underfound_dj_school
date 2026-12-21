@@ -43,8 +43,8 @@ export function makeDebts(H: any) {
       const pids = rows.map((x: any) => x.payment_id);
       const { data: ps } = pids.length ? await db.from("payments").select("id,purpose,ref_id").in("id", pids) : { data: [] };
       const out = rows.map((x: any) => ({ ...x, debtor: nm(x.debtor_id), added_by_name: nm(x.added_by), closed_by_name: x.closed_by ? nm(x.closed_by) : null, purpose: (ps ?? []).find((y: any) => y.id === x.payment_id)?.purpose ?? null }));
-      const by: Record<string, { id: string; name: string; open: number; charged: number }> = {};
-      for (const x of rows) { const k = x.added_by ?? "—"; by[k] ??= { id: k, name: nm(x.added_by), open: 0, charged: 0 }; if (x.status === "open") by[k].open += x.amount; if (x.status === "charged") by[k].charged += x.amount; }
+      const by: Record<string, { id: string; name: string; open: number; charged: number; deducted: number }> = {};
+      for (const x of rows) { const k = x.added_by ?? "—"; by[k] ??= { id: k, name: nm(x.added_by), open: 0, charged: 0, deducted: 0 }; if (x.status === "open") by[k].open += x.amount; if (x.status === "charged") by[k].charged += x.amount; if (x.status === "deducted") by[k].deducted += x.amount; }
       return { rows: out, by_admin: Object.values(by), open_total: rows.filter((x: any) => x.status === "open").reduce((a: number, x: any) => a + x.amount, 0) };
     },
     /** Долг погашен учеником */
@@ -64,8 +64,20 @@ export function makeDebts(H: any) {
       if (!d || d.status !== "open") fail("Долг не найден или уже закрыт");
       await db.from("payments").update({ status: "approved", reviewed_by: user.id, reviewed_at: new Date().toISOString() }).eq("id", d!.payment_id).eq("status", "debt");
       await db.from("debts").update({ status: "charged", closed_at: new Date().toISOString(), closed_by: user.id, note: String(p.note ?? "").slice(0, 300) || null }).eq("id", d!.id);
-      if (d!.added_by) await notifyUser(d!.added_by, `📉 Долг ${money(d!.amount)}, который вы записали, не возвращён. Сумма будет удержана из вашей зарплаты.`, false);
+      if (d!.added_by) await notifyUser(d!.added_by, `📉 Долг ${money(d!.amount)}, который вы записали, не возвращён. Сумма будет удержана при ближайшей выплате вашей зарплаты.`, false);
       return { ok: true };
+    },
+    /** Выплата зарплаты админу: все долги «к удержанию» списываются, админ получает сумму за вычетом */
+    async debts_deduct({ user, p }: Ctx) {
+      H.need(user, "owner");
+      const { data: rows } = await db.from("debts").select("id,amount").eq("added_by", p.admin_id).eq("status", "charged");
+      const total = (rows ?? []).reduce((a: number, x: any) => a + x.amount, 0);
+      if (!total) fail("Нет долгов к удержанию");
+      const gross = p.gross == null || p.gross === "" ? null : Math.round(Number(p.gross));
+      if (gross != null && !(gross >= 0)) fail("Укажите сумму зарплаты");
+      await db.from("debts").update({ status: "deducted", deducted_at: new Date().toISOString(), deducted_by: user.id }).in("id", (rows ?? []).map((x: any) => x.id)).eq("status", "charged");
+      await notifyUser(p.admin_id, `💰 Зарплата выплачена${gross != null ? `: ${money(gross)} − долги ${money(total)} = <b>${money(Math.max(0, gross - total))}</b>` : `, из неё удержаны долги: ${money(total)}`}.`, false);
+      return { ok: true, deducted: total, net: gross != null ? gross - total : null };
     },
   } as Record<string, (c: Ctx) => Promise<unknown>>;
 }

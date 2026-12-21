@@ -1,5 +1,6 @@
 // UNDERFOUND: бронь времени на абонемент. Бесплатная бронь держится, пока на это время не появится интерес;
 // тогда у держателя сутки, чтобы закрепить время предоплатой (30%) или отказаться. Остаток вносится не позже чем за сутки до первого урока.
+import { notifyDj } from "./notif.ts";
 import { addDays, db, esc, fail, fmtDateTime, getSettings, local, localToUtc, notifyStaff, notifyUser } from "./core.ts";
 import { bookingCfg, buildCombos, createFreeBooking } from "./selfsub.ts";
 
@@ -140,7 +141,7 @@ export function makeBooking(H: any) {
       }).eq("id", sub.id);
       const { data: waiting } = await db.from("booking_queue").select("student_id").eq("status", "waiting").eq("holder_sub_id", sub.id);
       for (const w of waiting ?? []) await notifyUser(w.student_id, `ℹ️ Время, на которое вы встали в очередь, закреплено предоплатой. Вы остаётесь в очереди на случай, если оно освободится, или выберите другое время в приложении.`);
-      await notifyUser(sub.teacher_id, `👤 Новый резидент (предоплата внесена). Первый урок: ${fmtDateTime(first)}`);
+      await notifyDj(sub.teacher_id, `👤 Новый резидент (предоплата внесена). Первый урок: ${fmtDateTime(first)}`, { important: true });
       return `✅ Предоплата ${pay.amount.toLocaleString("ru-RU")} ₸ подтверждена. Время закреплено за вами.${restPay ? `\nОстаток <b>${money(rest)}</b> нужно внести до <b>${fmtDateTime(due)}</b> (за ${cfg.rest_hours_before} ч до первого урока). Оплата во вкладке «Курс».` : ""}`;
     },
   };

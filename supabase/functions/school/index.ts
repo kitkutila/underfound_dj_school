@@ -1,4 +1,5 @@
 // UNDERFOUND API: один эндпоинт, действия по ролям. Авторизация — подпись Telegram initData.
+import { notifyDj } from "./notif.ts";
 import { NOTIFY_EVENTS, tgSendDocument,
   addDays, cors, db, dropSettingsCache, esc, fail, fmtDateTime, getSettings, HttpError, json, local, localToUtc,
   auditWrite, notifyStaff, notifyUser, sha256Hex, upsertTgUser, verifyInitData, weekdayOf,
@@ -15,6 +16,7 @@ import { indivCfg, makeIndiv } from "./indiv.ts";
 import { makeProposals } from "./proposals.ts";
 import { LEVELS, makeSelfSub, SETUP_KINDS } from "./selfsub.ts";
 import { makeBooking } from "./booking.ts";
+import { makeNotif } from "./notif.ts";
 import { makeDebts } from "./debts.ts";
 import { hoursMs, indivMinutes, lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, teacherPct } from "./pricing.ts";
 import { makeServe } from "./serve.ts";
@@ -88,8 +90,7 @@ function lessonFree(s: any, busy: any, teacherId: string, setupId: string | null
     if (l.id === ignoreId) continue;
     const b1 = new Date(l.starts_at).getTime();
     if (!overlap(a1, a2, b1, b1 + lessonBlockMs(s, l))) continue;
-    if (l.teacher_id === teacherId) return false;
-    if (setupId && l.setup_id === setupId) return false;
+    return false; // в студии идёт один урок за раз: сэтап и преподаватель значения не имеют
   }
   for (const r of busy.rentals) {
     if (r.setup_id && setupId && r.setup_id !== setupId) continue; // аренда другого сетапа не мешает
@@ -378,7 +379,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     for (let h = s.schedule.open_hour; h < s.schedule.close_hour; h++) {
       const a1 = localToUtc(date, h).getTime(), a2 = a1 + 3600_000;
       const taken = busy.rentals.some((r: any) => r.id !== p.exclude_id && (!r.setup_id || r.setup_id === sid) && overlap(a1, a2, new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
-        || busy.lessons.some((l: any) => l.setup_id === sid && overlap(a1, a2, new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
+        || busy.lessons.some((l: any) => overlap(a1, a2, new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
       hours.push({ hour: h, free: !taken && a1 > Date.now() });
     }
     return { date, hours, rental_hour: s.prices.rental_hour, min_hours: s.schedule.min_rental_hours, buffer_min: Math.round(rentalBufMs(s.schedule) / 60_000) };
@@ -402,7 +403,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const sid = setup!.id;
     const busy = await busyIn(start.toISOString(), blockEnd.toISOString());
     const conflict = busy.rentals.some((r: any) => (!r.setup_id || r.setup_id === sid) && overlap(start.getTime(), blockEnd.getTime(), new Date(r.starts_at).getTime(), new Date(r.ends_at).getTime()))
-      || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
+      || busy.lessons.some((l: any) => overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
     if (conflict) fail("Это время уже занято");
     // Доп. оборудование
     const extraIds: string[] = Array.isArray(p.extras) ? p.extras : [];
@@ -526,7 +527,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const busy = await busyIn(start.toISOString(), blockEnd.toISOString());
     const sid = r.setup_id;
     const conflict = busy.rentals.some((x: any) => x.id !== r.id && (!x.setup_id || x.setup_id === sid) && overlap(start.getTime(), blockEnd.getTime(), new Date(x.starts_at).getTime(), new Date(x.ends_at).getTime()))
-      || busy.lessons.some((l: any) => l.setup_id === sid && overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
+      || busy.lessons.some((l: any) => overlap(start.getTime(), blockEnd.getTime(), new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
     if (conflict) fail("Это время уже занято");
     await db.from("rentals").update({ starts_at: start.toISOString(), ends_at: end.toISOString(), moves_used: (r.moves_used ?? 0) + 1, orig_starts_at: orig, reminded: false }).eq("id", r.id);
     await notifyStaff(`🔁 Перенос аренды: ${esc(uname(user))}${r.setup ? " · " + esc(r.setup.name) : ""}\nБыло: ${fmtDateTime(r.starts_at)}\nСтало: ${fmtDateTime(start.toISOString())}`, "rental", "adm:rent");
@@ -702,7 +703,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (l.subscription_id) await db.from("subscriptions").update({ transfers_used: opt.used + 1 }).eq("id", l.subscription_id);
     let pay = null;
     if (withFee) pay = await createPayment(user.id, "transfer_fee", opt.fee, nl.id);
-    await notifyUser(l.teacher_id, `🔁 Перенос урока: ${esc(uname(user))}\nБыло: ${fmtDateTime(l.starts_at)}\nСтало: ${fmtDateTime(st)}${withFee ? "\n(ожидается доплата)" : ""}`);
+    await notifyDj(l.teacher_id, `🔁 Перенос урока: ${esc(uname(user))}\nБыло: ${fmtDateTime(l.starts_at)}\nСтало: ${fmtDateTime(st)}${withFee ? "\n(ожидается доплата)" : ""}`, { important: true });
     return { lesson: nl, payment: pay };
   },
   async lesson_cancel({ user, s, p }) {
@@ -711,7 +712,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!["scheduled", "hold"].includes(l.status)) fail("Урок нельзя отменить");
     if (l.subscription_id) { // урок курса: отмена = сгорает
       await db.from("lessons").update({ status: "burned" }).eq("id", l.id);
-      await notifyUser(l.teacher_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён резидентом ${esc(uname(user))} (сгорел).`);
+      await notifyDj(l.teacher_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён резидентом ${esc(uname(user))} (сгорел).`, { important: true });
       return { ok: true };
     }
     // индив: отмена по шкале штрафов, возврат за вычетом штрафа
@@ -728,7 +729,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await db.from("lessons").update({ status: "cancelled" }).eq("id", l.id);
     const pay = q?.pay ?? await indivPayment(l.id);
     const refund = pay ? await refundForPayment(pay.id, "weekend_lesson", l.id, refundAmount, reason, user.id) : null;
-    await notifyUser(l.teacher_id, `❌ Индив ${fmtDateTime(l.starts_at)} отменён (${esc(uname(user))}).`);
+    await notifyDj(l.teacher_id, `❌ Индив ${fmtDateTime(l.starts_at)} отменён (${esc(uname(user))}).`, { important: true });
     if (byStaff && l.student_id !== user.id && !(refund && refund.status === "pending")) await notifyUser(l.student_id, `❌ Урок ${fmtDateTime(l.starts_at)} отменён: ${esc(reason)}.`);
     if (!byStaff) await notifyStaff(`❌ Индив отменён резидентом: ${esc(uname(user))}\n${fmtDateTime(l.starts_at)}${q && q.pct ? `\nШтраф ${q.pct}%: ${q.penalty.toLocaleString("ru-RU")} ₸` : ""}`, "indiv", "adm:indiv");
     return { ok: true, refund, penalty: q?.penalty ?? 0, pct: q?.pct ?? 0 };
@@ -788,7 +789,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       const up = await db.from("lessons").update({ starts_at: st.toISOString(), ends_at: new Date(st.getTime() + dur).toISOString(), xfer_used: l.xfer_used + 1, orig_starts_at: orig, reminded_24: false, reminded_2: false }).eq("id", l.id).select("*").single();
       nl = up.data;
     }
-    await notifyUser(l.teacher_id, `🔁 Перенос индива: ${esc(uname(user))}\nБыло: ${fmtDateTime(l.starts_at)}\nСтало: ${fmtDateTime(st)}${opt.fee > 0 ? "\n(ожидается оплата штрафа за перенос)" : ""}`);
+    await notifyDj(l.teacher_id, `🔁 Перенос индива: ${esc(uname(user))}\nБыло: ${fmtDateTime(l.starts_at)}\nСтало: ${fmtDateTime(st)}${opt.fee > 0 ? "\n(ожидается оплата штрафа за перенос)" : ""}`, { important: true });
     return { lesson: nl, payment: pay };
   },
 
@@ -1016,7 +1017,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (amount <= 0) await addRole(p.student_id, "student");
     if (p.lead_id) await db.from("leads").update({ status: kind === "trial" ? "scheduled" : "converted" }).eq("id", p.lead_id);
     await notifyUser(p.student_id, `🎧 Вы записаны: <b>${kind === "trial" ? "пробный урок" : "абонемент 8 уроков"}</b>\nПреподаватель: ${esc(t.display_name)}\nПервый урок: ${fmtDateTime(localToUtc(dates[0], h))}${amount > 0 ? `\n\nК оплате: ${amount.toLocaleString("ru-RU")} ₸. Откройте приложение, чтобы загрузить чек.` : ""}`);
-    await notifyUser(t.user_id, `👤 Новый резидент${kind === "trial" ? " (пробный)" : ""}. Первый урок: ${fmtDateTime(localToUtc(dates[0], h))}`);
+    await notifyDj(t.user_id, `👤 Новый резидент${kind === "trial" ? " (пробный)" : ""}. Первый урок: ${fmtDateTime(localToUtc(dates[0], h))}`, { important: true });
     return { subscription: sub, payment: pay };
   },
   // Лист ожидания: оплаченный абонемент стартует позже, потому что нужное время занято. Админ переносит запись туда и обратно
@@ -1381,7 +1382,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
 Object.assign(actions, finActions, payoutActions, merchActions, peopleActions, profileActions);
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions, refundForPayment };
 const booking = makeBooking(H);
-Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }), booking.actions, makeDebts(H));
+Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }), booking.actions, makeDebts(H), makeNotif(H));
 
 async function maybeFinishSub(subId: string) {
   const { data: ls } = await db.from("lessons").select("status").eq("subscription_id", subId);

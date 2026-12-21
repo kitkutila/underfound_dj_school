@@ -12,7 +12,7 @@ export function makeServe(actions: Record<string, any>) {
   return async (req: Request) => {
     if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
     const path = new URL(req.url).pathname;
-    if (path.endsWith("/bot")) return await handleBot(req);
+    if (path.endsWith("/bot")) return await handleBot(req, actions);
     if (path.endsWith("/cron")) return await handleCron(req);
     try {
       const body = await req.json().catch(() => ({}));

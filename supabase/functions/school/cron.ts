@@ -1,10 +1,12 @@
 // Фоновые задачи: снятие просроченных броней, напоминания, закрытие абонементов. Вызывается pg_cron.
+import { notifyDj } from "./notif.ts";
 import { db, esc, fmtDateTime, getSettings, json, local, notifyStaff, notifyUser } from "./core.ts";
 import { indivCron } from "./indiv.ts";
 import { proposalsCron } from "./proposals.ts";
 import { financeCron } from "./payouts.ts";
 import { auditCron } from "./audit.ts";
 import { bookingCron } from "./booking.ts";
+import { notifCron } from "./notif.ts";
 
 export async function handleCron(req: Request): Promise<Response> {
   const s = await getSettings();
@@ -35,7 +37,7 @@ export async function handleCron(req: Request): Promise<Response> {
       await notifyUser(l.student_id, `⌛️ Перенос не подтверждён (нет чека доплаты). Урок остаётся в прежнее время.`);
     } else if (!l.subscription_id) {
       await notifyUser(l.student_id, `⌛️ Индив ${fmtDateTime(l.starts_at)} снят: чек не был загружен вовремя. Запишитесь снова в приложении.`);
-      await notifyUser(l.teacher_id, `ℹ️ Индив ${fmtDateTime(l.starts_at)} снят: резидент не оплатил вовремя. Время снова свободно.`);
+      await notifyDj(l.teacher_id, `ℹ️ Индив ${fmtDateTime(l.starts_at)} снят: резидент не оплатил вовремя. Время снова свободно.`);
     }
   }
   // абонементы, записанные самостоятельно и не оплаченные вовремя: снимаем бронь целиком
@@ -62,7 +64,7 @@ export async function handleCron(req: Request): Promise<Response> {
     .gt("starts_at", nowIso).lte("starts_at", in2);
   for (const l of r2 ?? []) {
     await notifyUser(l.student_id, `🎧 Через 2 часа урок (${fmtDateTime(l.starts_at)}). До встречи!`);
-    await notifyUser(l.teacher_id, `🎧 Через 2 часа урок ${fmtDateTime(l.starts_at)}. Не забудьте приёмку кабинета.`);
+    await notifyDj(l.teacher_id, `🎧 Через 2 часа урок ${fmtDateTime(l.starts_at)}. Не забудьте приёмку кабинета.`);
     await db.from("lessons").update({ reminded_2: true, reminded_24: true }).eq("id", l.id);
   }
   log.reminders = (r24?.length ?? 0) + (r2?.length ?? 0);
@@ -96,6 +98,7 @@ export async function handleCron(req: Request): Promise<Response> {
   // 8. Недельная сводка и напоминания о выплатах фаундерам
   try { Object.assign(log, await financeCron(s, now)); } catch (e) { console.error("finance cron", (e as Error)?.message); }
   try { Object.assign(log, await bookingCron(s, now)); } catch (e) { console.error("booking cron", (e as Error)?.message); }
+  try { Object.assign(log, await notifCron(now)); } catch (e) { console.error("notif cron", (e as Error)?.message); }
   try { Object.assign(log, await auditCron(s, now)); } catch (e) { console.error("audit cron", (e as Error)?.message); }
   return json({ ok: true, ...log });
 }

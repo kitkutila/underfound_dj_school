@@ -258,6 +258,7 @@ async function aTeam(box, sid) {
   if (sid === "teachers") return teamTeachers(box);
   if (sid === "admins") return teamAdmins(box);
   if (sid === "log") return teamLog(box);
+  if (sid === "deliv") return teamDelivery(box);
   if (sid === "residents") return teamResidents(box);
   return teamAccess(box);
 }
@@ -292,9 +293,8 @@ async function teamTeachers(box) {
       <p class="small muted">Курсы и частные уроки копятся и выплачиваются вместе. Разовая просьба выплатить раньше — это аванс («Затраты → Авансы»), он вычтется из ближайшей выплаты.</p>
       <label>Темы индивов</label>${(cat.topics || []).map((tp) => `<label class="check"><input type="checkbox" data-tp="${tp.id}" ${(t.topic_ids || []).includes(tp.id) ? "checked" : ""}> <span>${esc(tp.name)}</span></label>`).join("") || `<p class="small muted">Темы добавляются в Настройках.</p>`}
       <p class="small muted">Заявки на индивы приходят только по отмеченным темам и только в окна преподавателя в Пт–Вс (их он задаёт в своём кабинете). «Индивов» — сколько он провёл или получил за 30 дней: по нему распределяем новые заявки поровну.</p>
-      <p class="small muted" style="margin-top:10px">Сетап: <b>${esc((setups.find((s) => s.id === t.setup_id) || {}).name || "не выбран")}</b> — выбирает преподаватель в своём кабинете.</p>
       <label>Уровни, которые ведёт (для самостоятельной записи на абонемент)</label>${Object.entries(LEVEL_LBL).map(([k, l]) => `<label class="check"><input type="checkbox" data-lv="${k}" ${(t.levels || []).includes(k) ? "checked" : ""}> <span>${l}</span></label>`).join("")}
-      <p class="small muted">Окна Пн–Чт задаёт преподаватель в своём кабинете. Без окон, сетапа и уровней он в самозаписи не появится (уровни пустые — только при выборе «Любой»).</p>
+      <p class="small muted">Окна Пн–Чт задаёт преподаватель в своём кабинете. Без окон и уровней он в самозаписи не появится (уровни пустые — только при выборе «Любой»).</p>
       <label class="check"><input type="checkbox" data-f="active" ${t.active ? "checked" : ""}> Показывать и записывать</label>
       <button class="btn sm primary" data-save>Сохранить</button></div></details>`).join("") || empty("Преподавателей пока нет.")}`;
   bindOpen(box);
@@ -595,4 +595,15 @@ async function teamLog(box) {
   };
   let tm; q(box, "#lq").oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { st.q = e.target.value; load(false); }, 350); };
   await load(false);
+}
+
+// Доставка уведомлений преподавателям: что дошло, что нет, кто не подтвердил важное
+async function teamDelivery(box) {
+  box.innerHTML = `<p class="muted">Загрузка…</p>`;
+  const d = await api("notif_overview");
+  const ST = { pending: ["отправляется", "warn"], sent: ["доставлено", ""], opened: ["открыто", "ok"], confirmed: ["подтверждено", "ok"], failed: ["не доставлено", "bad"] };
+  box.innerHTML = `<div class="card"><p>Не подтверждено важных: <b>${d.unconfirmed}</b> · не доставлено: <b>${d.failed}</b></p>
+    <p class="small muted">Важные (новый урок, перенос, отмена, предложение) преподаватель подтверждает кнопкой. Не доставлено в Telegram: три повтора (через 1, 5 и 30 минут), затем письмо на почту и сообщение владельцам. Неподтверждённое напоминаем через 3 часа, через 12 часов сообщаем владельцам. Информационные считаются прочитанными, когда человек открыл приложение.</p></div>
+    ${d.rows.length ? d.rows.map((x) => `<div class="card"><div class="row between"><b>${esc(x.who)}</b><span><span class="chip">${x.kind === "important" ? "важное" : "инфо"}</span> <span class="chip ${ST[x.status][1]}">${ST[x.status][0]}</span></span></div>
+      <p class="small">${esc(x.text)}</p><p class="small muted">${fdt(x.created_at)}${x.attempts > 1 ? ` · попыток: ${x.attempts}` : ""}${x.email_sent_at ? " · продублировано на почту" : ""}${x.last_error ? " · " + esc(x.last_error) : ""}</p></div>`).join("") : `<p class="muted">Пока нет уведомлений.</p>`}`;
 }

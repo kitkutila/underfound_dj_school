@@ -1,5 +1,6 @@
 // Индивидуальные уроки: резидент выбирает преподавателя, тему и время → предложение подходящим преподавателям.
 // Справедливость: первые N минут предложение видят преподаватели с наименьшей загрузкой за 30 дней, потом все подходящие.
+import { notifyDj } from "./notif.ts";
 import { db, esc, fail, fmtDateTime, local, localToUtc, notifyStaff, notifyUser, weekdayOf } from "./core.ts";
 import { hoursMs, indivMinutes, privatePrice } from "./pricing.ts";
 
@@ -16,7 +17,7 @@ async function topicName(id: string | null) {
 }
 async function notifyOffer(teacherId: string, req: any, slots: string[]) {
   const t = await topicName(req.topic_id);
-  await notifyUser(teacherId, `🎧 Новое предложение: индивидуальный урок${t ? " · " + esc(t) : ""}\n${esc(whenText(slots))}\n\nОткройте «Предложения» и нажмите «Беру», пока не забрал другой преподаватель.`);
+  await notifyDj(teacherId, `🎧 Новое предложение: индивидуальный урок${t ? " · " + esc(t) : ""}\n${esc(whenText(slots))}\n\nОткройте «Предложения» и нажмите «Беру», пока не забрал другой преподаватель.`, { important: true });
 }
 
 /** Закрыть заявку, которую никто не взял: «любой» → менеджеру, конкретному → сообщаем резиденту */

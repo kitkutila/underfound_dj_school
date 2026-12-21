@@ -111,6 +111,12 @@ const AUDIT: Record<string, Rule> = {
   handover_create: { cat: "teach", label: ({ p }) => `${p.kind === "checkin" ? "Приёмка кабинета" : "Сдача кабинета"}${p.has_issue ? " с замечанием" : ""}` },
   indiv_offer_decline: { cat: "indiv", label: "Преподаватель отказался от заявки на частный урок" },
   teacher_topics_set: { cat: "teach", label: "Изменены темы преподавателя" },
+  booking_prepay_start: { cat: "subs", label: "Начата предоплата за бронь" },
+  booking_decline: { cat: "subs", label: "Отказ от брони" },
+  queue_cancel: { cat: "subs", label: "Выход из очереди на время" },
+  debt_add: { cat: "money", label: "Платёж записан в долг" },
+  debt_settle: { cat: "money", label: "Долг погашен" },
+  debt_charge_admin: { cat: "money", label: "Долг удержан из зарплаты администратора" },
   merch_inventory_save: { cat: "shop", label: ({ r }) => `Инвентаризация мерча${r?.shortage_units ? `: недостача ${r.shortage_units} шт.` : ""}` },
   // Приглашения
   invite_create: { cat: "staff", label: ({ p }) => `Создано приглашение: ${p.role === "teacher" ? "преподаватель" : "администратор"}` },

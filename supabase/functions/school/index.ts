@@ -14,6 +14,8 @@ import { publicActions, sessionUser } from "./auth.ts";
 import { indivCfg, makeIndiv } from "./indiv.ts";
 import { makeProposals } from "./proposals.ts";
 import { LEVELS, makeSelfSub, SETUP_KINDS } from "./selfsub.ts";
+import { makeBooking } from "./booking.ts";
+import { makeDebts } from "./debts.ts";
 import { hoursMs, indivMinutes, lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, teacherPct } from "./pricing.ts";
 import { makeServe } from "./serve.ts";
 import { makeAudit } from "./audit.ts";
@@ -152,7 +154,7 @@ async function purchasesRows(user: U, p: any) {
     const title = x.purpose === "rental" ? "Аренда студии" + when(R.get(x.ref_id)?.starts_at)
       : x.purpose === "weekend_lesson" ? "Урок в выходной" + when(L.get(x.ref_id)?.starts_at)
       : x.purpose === "transfer_fee" ? "Доплата за перенос" + when(L.get(x.ref_id)?.starts_at)
-      : x.purpose === "subscription" ? "Абонемент" + (S.get(x.ref_id) ? " · старт " + S.get(x.ref_id).starts_on.split("-").reverse().join(".") : "")
+      : x.purpose === "subscription" ? "Абонемент" + (x.part === "prepay" ? " · предоплата" : x.part === "rest" ? " · остаток" : "") + (S.get(x.ref_id) ? " · старт " + S.get(x.ref_id).starts_on.split("-").reverse().join(".") : "")
       : x.purpose === "trial" ? "Пробный урок"
       : x.purpose === "certificate" ? "Сертификат" + (C.get(x.ref_id) ? " · " + ({ trial: "пробный урок", subscription: "абонемент", amount: "на сумму" } as Record<string, string>)[C.get(x.ref_id).kind] : "")
       : (P.get(x.ref_id)?.title ?? "Покупка");
@@ -649,7 +651,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { data: lessons } = await db.from("lessons").select("*, teacher:teachers(display_name), setup:setups(name)")
       .eq("student_id", user.id).order("starts_at", { ascending: true }).limit(200);
     const { data: pays } = await db.from("payments").select("*").eq("user_id", user.id).in("status", ["awaiting_receipt", "pending", "rejected"]);
-    return { subscriptions: subs, lessons, open_payments: pays };
+    const { data: q } = await db.from("booking_queue").select("*").eq("student_id", user.id).eq("status", "waiting").order("created_at");
+    const tids = [...new Set((q ?? []).map((x: any) => x.teacher_id))];
+    const { data: tn } = tids.length ? await db.from("teachers").select("user_id,display_name").in("user_id", tids) : { data: [] };
+    const queue = (q ?? []).map((x: any) => ({ ...x, teacher: (tn ?? []).find((t: any) => t.user_id === x.teacher_id)?.display_name ?? "Преподаватель" }));
+    return { subscriptions: subs, lessons, open_payments: pays, queue };
   },
   async transfer_options({ user, s, p }) {
     const { data: l } = await db.from("lessons").select("*, sub:subscriptions(*)").eq("id", p.lesson_id).maybeSingle();
@@ -1004,6 +1010,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       return { subscription_id: sub.id, student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: new Date(st.getTime() + s.schedule.lesson_minutes * 60_000).toISOString() };
     }));
     let pay = null;
+    if (p.no_payment && amount > 0) return { subscription: sub, payment: null }; // бесплатная бронь: оплата будет позже, уведомления тоже
     if (amount > 0) { pay = await createPayment(p.student_id, kind, amount, sub.id); await db.from("subscriptions").update({ payment_id: pay.id }).eq("id", sub.id); }
     else { await db.from("subscriptions").update({ status: "active", expires_on: addDays(dates[0], s.schedule.subscription_days) }).eq("id", sub.id); }
     if (amount <= 0) await addRole(p.student_id, "student");
@@ -1050,6 +1057,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await db.from("subscriptions").update({ status: "cancelled", cancel_reason: reason, cancelled_at: new Date().toISOString(), cancelled_by: user.id }).eq("id", p.id);
     await db.from("lessons").update({ status: "cancelled" }).eq("subscription_id", p.id).in("status", ["scheduled", "hold"]);
     const refund = await refundForPayment(sub.payment_id, sub.kind, sub.id, p.refund_amount !== undefined && p.refund_amount !== "" ? Number(p.refund_amount) : null, reason, user.id);
+    // предоплата за бронь: возвращаем по правилу (за 14 и более дней до старта), админ может указать сумму сам
+    if (sub.prepay_payment_id && sub.prepay_payment_id !== sub.payment_id) {
+      await refundForPayment(sub.prepay_payment_id, sub.kind, sub.id, p.prepay_refund_amount !== undefined && p.prepay_refund_amount !== "" ? Number(p.prepay_refund_amount) : await booking.prepayRefundByRule(sub), reason, user.id);
+    }
+    booking.promote().catch((e: any) => console.error("promote", e?.message));
     if (!refund || refund.status !== "pending") await notifyUser(sub.student_id, `❌ ${sub.kind === "trial" ? "Пробный урок" : "Абонемент"} отменён${reason ? `: ${esc(reason)}` : ""}.`);
     return { ok: true, refund };
   },
@@ -1152,9 +1164,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     await db.from("payments").update({ status: "approved", reviewed_by: user.id, reviewed_at: new Date().toISOString(), reject_reason: null }).eq("id", pay.id);
     let msg = `✅ Оплата ${pay.amount.toLocaleString("ru-RU")} ₸ подтверждена.`;
     await addRole(pay.user_id, "student"); // резидент после первой подтверждённой покупки
-    if (pay.purpose === "subscription" || pay.purpose === "trial") {
+    if (pay.purpose === "subscription" && pay.part === "prepay") {
+      msg = await booking.afterPrepay(s, pay);
+    } else if (pay.purpose === "subscription" || pay.purpose === "trial") {
       const { data: sub } = await db.from("subscriptions").select("*").eq("id", pay.ref_id).single();
-      await db.from("subscriptions").update({ status: "active", expires_on: addDays(sub.starts_on, s.schedule.subscription_days) }).eq("id", sub.id);
+      await db.from("subscriptions").update({ status: "active", expires_on: addDays(sub.starts_on, s.schedule.subscription_days), ...(sub.booking ? { booking: "full" } : {}) }).eq("id", sub.id);
       await db.from("lessons").update({ status: "scheduled", hold_expires_at: null }).eq("subscription_id", sub.id).eq("status", "hold");
       msg += pay.purpose === "trial" ? " Ждём вас на пробном уроке!" : ` Абонемент активен до ${addDays(sub.starts_on, s.schedule.subscription_days).split("-").reverse().join(".")}.`;
     } else if (pay.purpose === "transfer_fee" || pay.purpose === "weekend_lesson") {
@@ -1365,8 +1379,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
 };
 
 Object.assign(actions, finActions, payoutActions, merchActions, peopleActions, profileActions);
-const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions };
-Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }));
+const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions, refundForPayment };
+const booking = makeBooking(H);
+Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }), booking.actions, makeDebts(H));
 
 async function maybeFinishSub(subId: string) {
   const { data: ls } = await db.from("lessons").select("status").eq("subscription_id", subId);

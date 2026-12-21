@@ -130,7 +130,7 @@ async function subPicker(kind = "subscription") {
     const dayName = (iso) => new Date(iso).toLocaleDateString("ru-RU", { timeZone: TZ, weekday: "short", day: "numeric", month: "long" });
     const any = Object.values(st).some((v) => v !== "");
     const offers = (data.offers || []).map((o, i) => `<div class="card offer" data-o="${i}" style="cursor:pointer">
-        <div class="row" style="justify-content:space-between;gap:8px"><b>${trial ? esc(wdName(o.first)) : DAYS_FULL[o.day_pair]}</b><b>${money(data.amount)}</b></div>
+        <div class="row" style="justify-content:space-between;gap:8px"><b>${trial ? esc(wdName(o.first)) : DAYS_FULL[o.day_pair]}</b><b>${money(o.amount)}</b></div>
         <div>${esc(o.teacher)} · ${hhmm(o.hour)}–${hhmm(o.hour + h2)}</div>
         <div class="small muted">${trial ? `Урок ${fmtD(o.first)}` : `${o.lessons} занятий · ${fmtD(o.first)} – ${fmtD(o.last)}`}</div>
         <button class="btn sm primary" data-o="${i}" style="margin-top:8px">Выбрать</button></div>`).join("");
@@ -161,7 +161,7 @@ async function subPicker(kind = "subscription") {
     function chooseOffer(i) {
       if (loading) return;
       const of = data.offers[i];
-      rulesSheet(of, trial, data.amount, h2, async () => {
+      rulesSheet(of, trial, of.amount, h2, async () => {
         let r;
         try { r = await api("sub_self_create", { kind, teacher_id: of.teacher_id, day_pair: of.day_pair, start_hour: of.hour, start_date: of.start_date }); }
         catch (e) { toast(e.message, true); subPicker(kind); return; }

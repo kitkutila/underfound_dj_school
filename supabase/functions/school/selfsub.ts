@@ -2,6 +2,7 @@
 // варианты каждого поля сужаются по остальным. Время закрепляется за гостем на срок оплаты, чек подтверждает администратор.
 import { addDays, db, esc, fail, fmtDateTime, local, localToUtc, notifyStaff, weekdayOf } from "./core.ts";
 import { proposalCfg } from "./proposals.ts";
+import { subPrice } from "./pricing.ts";
 
 export const LEVELS: Record<string, string> = { zero: "С нуля", continue: "Продолжающий", scratch: "Освоить скрэтчинг", turntables: "Освоить вертаки", cdj: "Освоить сидюки" };
 export const SETUP_KINDS: Record<string, string> = { controller: "Контроллер", cdj: "Сидюки", turntable: "Вертаки" };
@@ -10,13 +11,13 @@ const LEAD_HOURS = 24;   // первый урок не раньше чем че�
 const SEARCH_DAYS = 21;  // ищем дату старта в пределах трёх недель
 const LESSONS = 8;
 
-type Combo = { teacher_id: string; teacher: string; setup_id: string; setup: string; setup_kind: string | null; levels: string[]; day_pair: string; hour: number; start_date: string; load: number };
+type Combo = { amount: number; teacher_id: string; teacher: string; setup_id: string; setup: string; setup_kind: string | null; levels: string[]; day_pair: string; hour: number; start_date: string; load: number };
 type Sel = { days: string | null; hour: number | null; teacher: string | null; level: string | null; setup: string | null };
 
 /** Все реально возможные варианты: преподаватель × пара дней × час, где свободны 8 уроков подряд (самая ранняя дата старта) */
 async function buildCombos(s: any, H: any, count = LESSONS): Promise<Combo[]> {
   const [{ data: ts }, { data: av }, { data: su }] = await Promise.all([
-    db.from("teachers").select("user_id,display_name,setup_id,levels").eq("active", true),
+    db.from("teachers").select("user_id,display_name,setup_id,levels,sub_price").eq("active", true),
     db.from("teacher_availability").select("*"),
     db.from("setups").select("id,name,kind,active"),
   ]);
@@ -39,7 +40,7 @@ async function buildCombos(s: any, H: any, count = LESSONS): Promise<Combo[]> {
         if (!PAIR_DAYS[pair].includes(weekdayOf(d)) || localToUtc(d, h).getTime() < earliest) continue;
         const dates: string[] = H.pairDates(pair, d, count);
         if (dates.length === count && dates.every((x) => free(x, h))) {
-          out.push({ teacher_id: t.user_id, teacher: t.display_name ?? "Преподаватель", setup_id: setup.id, setup: setup.name, setup_kind: setup.kind ?? null, levels: t.levels ?? [], day_pair: pair, hour: h, start_date: d, load });
+          out.push({ amount: subPrice(s, t), teacher_id: t.user_id, teacher: t.display_name ?? "Преподаватель", setup_id: setup.id, setup: setup.name, setup_kind: setup.kind ?? null, levels: t.levels ?? [], day_pair: pair, hour: h, start_date: d, load });
           break;
         }
       }
@@ -86,7 +87,7 @@ export function makeSelfSub(H: any) {
         // Готовые предложения: ближайшие по дате старта (у каждого — своё время, преподаватель и даты)
         offers: [...matching].sort((a, b) => a.start_date.localeCompare(b.start_date) || a.load - b.load || a.hour - b.hour).slice(0, 8).map((c) => {
           const ds: string[] = H.pairDates(c.day_pair, c.start_date, n);
-          return { teacher_id: c.teacher_id, teacher: c.teacher, setup: c.setup, day_pair: c.day_pair, hour: c.hour, start_date: c.start_date, first: ds[0], last: ds[ds.length - 1], lessons: n };
+          return { teacher_id: c.teacher_id, teacher: c.teacher, setup: c.setup, day_pair: c.day_pair, hour: c.hour, start_date: c.start_date, first: ds[0], last: ds[ds.length - 1], lessons: n, amount: trial ? H.price(s, "trial") : c.amount };
         }),
         amount: H.price(s, trial ? "trial" : "subscription"),
         slot_minutes: s.schedule.slot_minutes, lessons: n,

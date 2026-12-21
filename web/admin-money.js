@@ -22,9 +22,9 @@ async function costsPayroll(box) {
   const d = await api("payroll_report", { month: (S.sub.cm ||= localDate().slice(0, 7)) });
   const noPct = d.teachers.filter((t) => t.lessons > 0 && t.items.some((i) => !i.pay));
   box.innerHTML = monthBar("cm") + `<div class="stat" style="margin-top:10px"><span class="muted small">К выплате преподавателям за месяц</span><b>${money(d.total)}</b></div>
-    <p class="small muted">Начисляется само: за урок абонемента — фиксированная ставка, за пробный — вся оплата ученика, за индив — процент преподавателя от оплаты. Доплата за перенос в зарплату не входит. Ставка и процент задаются в анкете преподавателя.</p>
-    ${noPct.length ? `<div class="card" style="border-color:#4d3a1a"><p>У ${noPct.map((t) => esc(t.name)).join(", ")} есть уроки без начисления: не задана ставка или процент.</p><button class="btn sm primary" id="toTeam">Задать в «Команда → Преподаватели»</button></div>` : ""}
-    ${d.teachers.map((t) => `<details class="card" data-k="pr-${t.user_id}" ${isOpen("pr-" + t.user_id) ? "open" : ""}><summary>${esc(t.name)} · ${t.rate ? money(t.rate) + " за урок" : t.pay_pct + "%"} · ${t.lessons} ур. · <b>${money(t.payout)}</b></summary>
+    <p class="small muted">Начисляется само: за урок абонемента — процент преподавателя (оплата ÷ 8), за пробный — вся оплата ученика, за частный урок — гонорар. Доплата за перенос в зарплату не входит. Условия задаются в анкете преподавателя.</p>
+    ${noPct.length ? `<div class="card" style="border-color:#4d3a1a"><p>У ${noPct.map((t) => esc(t.name)).join(", ")} есть уроки без начисления: нулевое начисление (нет оплаты или процент 0).</p><button class="btn sm primary" id="toTeam">Задать в «Команда → Преподаватели»</button></div>` : ""}
+    ${d.teachers.map((t) => `<details class="card" data-k="pr-${t.user_id}" ${isOpen("pr-" + t.user_id) ? "open" : ""}><summary>${esc(t.name)} · ${t.pay_pct}% · частный ${money(t.private_fee)} · ${t.lessons} ур. · <b>${money(t.payout)}</b></summary>
       ${t.items.map((i) => `<div class="list-item"><div class="row between"><span>${fdt(i.at)} · ${esc(i.student)}</span><b>${money(i.pay)}</b></div><p class="small muted">${PAY_KIND[i.kind] || i.kind}, база ${money(i.base)}</p></div>`).join("") || `<p class="small muted">Проведённых уроков нет.</p>`}</details>`).join("") || empty("Преподавателей пока нет.")}`;
   bindMonthBar(box, "cm"); bindOpen(box);
   const tt = q(box, "#toTeam"); if (tt) tt.onclick = () => adminGo("team", "teachers");
@@ -167,10 +167,13 @@ async function aReport(box, sid) {
 }
 
 // ---------- НАСТРОЙКИ ----------
-const PRICE_FIELDS = [["lesson", "Урок (база для пробного и доплат)"], ["subscription", "Абонемент 8 уроков"], ["trial_pct", "Пробный, % от урока"], ["transfer_fee_pct", "Доплата за 2-й перенос, %"], ["rental_hour", "Аренда, час"], ["weekend_lesson", "Индив (Пт–Вс)"]];
+const PRICE_FIELDS = [["lesson", "Урок (база для пробного и доплат за перенос)"], ["subscription", "Абонемент 8 уроков (базовая цена)"], ["trial_pct", "Пробный, % от урока"], ["transfer_fee_pct", "Доплата за 2-й перенос, %"], ["rental_hour", "Аренда студии, 1 час"],
+  ["disc_2_3", "Скидка на аренду 2–3 часа, %"], ["disc_4_6", "Скидка на аренду 4–6 часов, %"], ["disc_7_12", "Скидка на аренду 7–12 часов, %"], ["lesson_studio", "Студия на частный урок (90 мин, бронь 120), ₸"]];
+const PRICE_DEF = { disc_2_3: 10, disc_4_6: 20, disc_7_12: 30, lesson_studio: 20000 };
 async function aSettings(box) {
   const st = await api("settings_get"), F = isOwner();
-  box.innerHTML = `<div class="card" id="pr"><h3>Цены, ₸</h3>${PRICE_FIELDS.map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.prices[k]}">`).join("")}
+  box.innerHTML = `<div class="card" id="pr"><h3>Цены, ₸</h3>${PRICE_FIELDS.map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.prices[k] ?? PRICE_DEF[k] ?? 0}">`).join("")}
+      <p class="small muted">Частный урок (Пт–Вс) для ученика = гонорар преподавателя + студия на урок. Гонорар задаётся в базовых условиях и в анкете преподавателя.</p>
       <button class="btn primary" data-save="prices">Сохранить цены</button></div>`
     + (!F ? `<p class="small muted">Остальные настройки школы меняет фаундер.</p>` : `
     <div class="card" id="sc"><h3>Расписание</h3>
@@ -199,9 +202,12 @@ async function aSettings(box) {
       <p class="small muted">Резидент выбирает время, система находит подходящих преподавателей (по темам, окнам и свободной студии) и сначала предлагает тем, у кого меньше всего индивов за период.</p>
       ${[["first_count", "Сколько преподавателей получают заявку сразу"], ["first_minutes", "Через сколько минут подключаем остальных"], ["total_minutes", "Сколько всего ждём ответа, мин"], ["min_lead_hours", "Записаться можно не позже чем за, ч"], ["window_days", "Окно записи вперёд, дн."], ["max_slots", "Вариантов времени в одной заявке"], ["max_open", "Активных заявок у одного резидента"], ["fair_days", "Период для справедливой раздачи, дн."]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(st.indiv || {})[k] ?? ""}">`).join("")}
       <button class="btn primary" data-save="indiv">Сохранить</button></div>
-    <div class="card" id="prl"><h3>Зарплата преподавателей</h3>
-      <p class="small muted">Видят только фаундеры. За проведённый урок абонемента преподаватель получает фиксированную сумму (у конкретного преподавателя можно задать свою ставку в «Команда → Преподаватели»). За пробный урок вся оплата ученика уходит преподавателю. Доплата за перенос целиком остаётся школе. Индивы считаются по проценту преподавателя.</p>
-      <label>Преподавателю за урок абонемента, ₸</label><input type="number" data-k="teacher_lesson" value="${(st.payroll && st.payroll.teacher_lesson) || 0}">
+    <div class="card" id="prl"><h3>Базовые условия преподавателей</h3>
+      <p class="small muted">Подставляются каждому новому преподавателю; в его анкете любое условие можно изменить. Цена абонемента — в блоке «Цены» выше.</p>
+      <label>Процент преподавателя от абонемента, %</label><input type="number" data-k="teacher_pct" value="${(st.payroll || {}).teacher_pct ?? 50}">
+      <label>Гонорар за 1 частный урок, ₸</label><input type="number" data-k="private_fee" value="${(st.payroll || {}).private_fee ?? 20000}">
+      <label>Скидка преподавателя на аренду студии для себя (Пт–Вс), %</label><input type="number" data-k="rent_discount_pct" value="${(st.payroll || {}).rent_discount_pct ?? 50}">
+      <p class="small muted">За пробный урок вся оплата ученика уходит преподавателю. Доплата за перенос целиком остаётся школе.</p>
       <button class="btn primary" data-save="payroll">Сохранить</button></div>
     <div class="card" id="prp"><h3>Предложения менеджера</h3>
       ${[["hold_minutes", "Держим время после отправки, мин"], ["extend_minutes", "Продление (один раз), мин"], ["remind_before_minutes", "Напомнить за … мин до конца"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(st.proposal || {})[k] ?? ""}">`).join("")}

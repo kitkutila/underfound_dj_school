@@ -1,6 +1,7 @@
 // Предложения («офферы») от менеджера: админ собирает смету → ссылка/сообщение → резидент принимает и платит.
 // Время держится на срок ожидания (по умолчанию 2 ч), за 15 мин напоминаем и один раз можно продлить ещё на 2 ч.
 import { db, esc, fail, fmtDateTime, local, localToUtc, notifyUser, weekdayOf } from "./core.ts";
+import { privatePrice, rentalPrice, subPrice, tierPct } from "./pricing.ts";
 
 const HOUR = 3600_000, NIL = "00000000-0000-0000-0000-000000000000";
 const KINDS = ["trial", "subscription", "indiv", "rental"];
@@ -58,18 +59,19 @@ export function makeProposals(H: any) {
       setup_id = su.id;
       const ids: string[] = Array.isArray(pr.extras) ? pr.extras : [];
       const { data: ex } = ids.length ? await db.from("rental_extras").select("*").in("id", ids).eq("active", true) : { data: [] };
-      lines.push({ t: `Студия «${su.name}», ${n} ч × ${money(s.prices.rental_hour)}`, a: price(s, "rental", n) });
+      const tp = tierPct(s, n);
+      lines.push({ t: `Студия «${su.name}», ${n} ч × ${money(s.prices.rental_hour)}${tp ? `, скидка ${tp}%` : ""}`, a: rentalPrice(s, n) });
       for (const x of ex ?? []) lines.push({ t: x.name + (x.price_type === "per_hour" ? `, ${n} ч` : ""), a: x.price_type === "per_hour" ? x.price * n : x.price });
       params = { date, start_hour: h, hours: n, setup_id: su.id, extras: (ex ?? []).map((x: any) => x.id) };
     } else {
-      const { data: t } = await db.from("teachers").select("user_id,setup_id,display_name").eq("user_id", pr.teacher_id || NIL).maybeSingle();
+      const { data: t } = await db.from("teachers").select("user_id,setup_id,display_name,sub_price,private_fee").eq("user_id", pr.teacher_id || NIL).maybeSingle();
       if (!t) return fail("Выберите преподавателя");
       teacher_id = t.user_id; setup_id = t.setup_id;
       if (!Number.isInteger(h) || h < sc.open_hour || h >= sc.close_hour) fail("Выберите время");
       if (kind === "subscription") {
         const dates = pairDates(String(pr.day_pair), String(pr.start_date), 8);
         for (const d of dates) { const st = localToUtc(d, h); slots.push({ starts_at: st.toISOString(), ends_at: new Date(+st + sc.lesson_minutes * 60_000).toISOString() }); }
-        lines.push({ t: `Абонемент: ${dates.length} уроков, старт ${fmtDateTime(slots[0].starts_at)}, срок ${sc.subscription_days} дн.`, a: price(s, "subscription") });
+        lines.push({ t: `Абонемент: ${dates.length} уроков, старт ${fmtDateTime(slots[0].starts_at)}, срок ${sc.subscription_days} дн.`, a: subPrice(s, t) });
         params = { teacher_id, day_pair: pr.day_pair, start_date: pr.start_date, start_hour: h };
       } else if (kind === "trial") {
         const st = localToUtc(String(pr.date), h);
@@ -83,7 +85,7 @@ export function makeProposals(H: any) {
         const pol = policyOf(s), num = (v: any, d: number, mn: number, mx: number) => v == null || v === "" || isNaN(Number(v)) ? d : Math.max(mn, Math.min(mx, Math.round(Number(v))));
         const st = localToUtc(date, h);
         slots.push({ starts_at: st.toISOString(), ends_at: new Date(+st + Math.round(hrs * HOUR)).toISOString() });
-        lines.push({ t: `Индивидуальный урок, ${String(hrs).replace(".", ",")} ч`, a: price(s, "weekend_lesson") });
+        lines.push({ t: `Индивидуальный урок, ${String(hrs).replace(".", ",")} ч`, a: privatePrice(s, t) });
         params = { teacher_id, date, start_hour: h, hours: hrs, xfer_max: num(pr.xfer_max, pol.indiv_xfer_max, 0, 10), xfer_pct: num(pr.xfer_pct, pol.indiv_xfer_pct, 0, 100), xfer_days: num(pr.xfer_days, pol.indiv_xfer_days, 0, 90) };
       }
     }

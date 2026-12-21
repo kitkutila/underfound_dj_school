@@ -50,6 +50,10 @@ const setSession = (t) => { try { if (t) localStorage.setItem(SESSION_KEY, t); e
 // тонкая полоса вверху, пока ждём ответ сервера (появляется, если ответ дольше 0,2 с)
 let inflight = 0;
 function busy(d) { inflight = Math.max(0, inflight + d); document.documentElement.classList.toggle("busy", inflight > 0); }
+// Аренда: n часов × цена часа, скидка за длительность (2–3 ч, 4–6 ч, 7–12 ч) и личная скидка преподавателя (как на сервере)
+const rentTier = (n) => { const p = S.settings.prices; return n >= 7 ? (p.disc_7_12 ?? 30) : n >= 4 ? (p.disc_4_6 ?? 20) : n >= 2 ? (p.disc_2_3 ?? 10) : 0; };
+const rentSum = (n, personal = 0) => Math.round(n * S.settings.prices.rental_hour * (1 - rentTier(n) / 100) * (1 - personal / 100));
+const rentTiersTxt = () => { const p = S.settings.prices; return `Скидка за длительность: 2–3 ч −${p.disc_2_3 ?? 10}%, 4–6 ч −${p.disc_4_6 ?? 20}%, 7–12 ч −${p.disc_7_12 ?? 30}%.`; };
 async function api(action, params = {}) {
   const headers = { "content-type": "application/json" };
   if (inTg()) headers["x-init-data"] = tg.initData; else if (getSession()) headers["x-session"] = getSession();
@@ -708,7 +712,7 @@ async function renderRent() {
   const cur = setups.find((x) => x.id === S.sub.rentSetup);
   const backTo = S.role === "guest" ? "Главная" : S.role === "student" ? (S.sub.rentBack === "sched" ? "Расписание" : "Витрина") : "";
   $app.innerHTML = `${backTo ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← ${backTo}</button>` : ""}<h1>Аренда студии</h1>
-    <p class="muted small">Пт–Вс, почасово. От ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. Первый час — ${60 - (sc.rental_buffer_minutes ?? 10)} мин, дальше по 60: последние ${sc.rental_buffer_minutes ?? 10} мин — запас на подготовку к следующей аренде. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
+    <p class="muted small">Пт–Вс, почасово. От ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. ${rentTiersTxt()} Первый час — ${60 - (sc.rental_buffer_minutes ?? 10)} мин, дальше по 60: последние ${sc.rental_buffer_minutes ?? 10} мин — запас на подготовку к следующей аренде. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
     <label>1. День</label>
     <div class="seg">${days.map((d) => `<button data-d="${d}" class="${d === S.sub.rentDay ? "on" : ""}">${WD[wd(d)]} ${fdate(d).slice(0, 5)}</button>`).join("")}</div>
     <label>2. Сетап</label>
@@ -765,8 +769,10 @@ async function renderRent() {
     q($app, "#form").innerHTML = a == null ? `<p class="small muted">Нажмите на нужные часы: каждая кнопка — 1 час. Сумма посчитается сама.</p>` : `<div class="card">
       <div class="row between"><b>${String(a).padStart(2, "0")}:00 – ${hm((b + 1) * 60 - buf)}</b><span class="muted">${durTxt(hours * 60 - buf)}</span></div>
       <div class="row between small" style="margin-top:6px"><span class="muted">Студия, ${hours} ч × ${money(sl.rental_hour)}</span><span>${money(hours * sl.rental_hour)}</span></div>
+      ${rentTier(hours) ? `<div class="row between small"><span class="muted">Скидка за ${hours} ч · −${rentTier(hours)}%</span><span>−${money(hours * sl.rental_hour - Math.round(hours * sl.rental_hour * (1 - rentTier(hours) / 100)))}</span></div>` : ""}
+      ${sl.my_discount_pct ? `<div class="row between small"><span class="muted">Скидка преподавателя · −${sl.my_discount_pct}%</span><span>−${money(rentSum(hours) - rentSum(hours, sl.my_discount_pct))}</span></div>` : ""}
       ${ex ? `<div class="row between small"><span class="muted">Доп. оборудование</span><span>${money(ex)}</span></div>` : ""}
-      <div class="row between" style="margin-top:6px"><b>Итого</b><b>${money(hours * sl.rental_hour + ex)}</b></div>
+      <div class="row between" style="margin-top:6px"><b>Итого</b><b>${money(rentSum(hours, sl.my_discount_pct || 0) + ex)}</b></div>
       ${enough ? "" : `<p class="small" style="color:var(--danger)">Минимум ${sl.min_hours} ч — выберите ещё ${sl.min_hours - hours} ч</p>`}
       ${buf ? `<p class="small muted">Оплата за полные часы. Студия ваша до ${hm((b + 1) * 60 - buf)}: последние ${buf} мин нужны, чтобы подготовить её к следующей аренде.</p>` : ""}
       <label>Дополнительно</label>
@@ -868,7 +874,7 @@ async function renderTeacher() {
   $app.innerHTML = `<h1>Кабинет преподавателя</h1>
     <div class="card row between"><div><span class="small muted">Мой сетап</span><br><b>${mySetup ? esc(mySetup.name) : "не выбран"}</b></div><button class="btn sm ${mySetup ? "ghost" : "primary"}" id="setup">${mySetup ? "Изменить" : "Выбрать"}</button></div>
     <div class="grid2"><div class="stat"><span class="muted small">Уроков в этом месяце</span><b>${d.month_lessons}</b></div>
-    <div class="stat"><span class="muted small">К выплате${d.pay_rate ? ` · ${money(d.pay_rate)} за урок` : d.teacher && d.teacher.pay_pct ? ` · ${d.teacher.pay_pct}%` : ""}</span><b>${money(d.month_payout)}</b></div></div>
+    <div class="stat"><span class="muted small">К выплате${d.pay_pct != null ? ` · ${d.pay_pct}% абонемент, ${money(d.private_fee)} частный урок` : ""}</span><b>${money(d.month_payout)}</b></div></div>
     ${teacherOffersHtml(offers)}
     ${toMark.length ? `<h2>Отметьте прошедшие</h2>${toMark.map((l) => `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}</b></div><p>${esc(uname(l.student))}</p>
       <div class="row"><button class="btn sm primary" data-mark="${l.id}" data-s="done">Проведён</button><button class="btn sm danger" data-mark="${l.id}" data-s="no_show">Не пришёл</button><button class="btn sm ghost" data-l="${l.id}">Итоги</button></div></div>`).join("")}` : ""}

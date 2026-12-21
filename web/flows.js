@@ -13,7 +13,7 @@ async function indivRequestSheet() {
   const teacherObj = () => cat.teachers.find((t) => t.user_id === st.teacher);
   const topicsFor = () => cat.topics.filter((t) => !st.teacher || (teacherObj().topic_ids || []).includes(t.id));
   sheet(`<h2>Индив с преподавателем</h2>
-    <p class="small muted">Пт–Вс · ${hrsTxt(cat.hours)} · ${money(cat.price)}. Выберите, с кем и когда: мы предложим время подходящим преподавателям, первый свободный подтвердит.</p>
+    <p class="small muted">Пт–Вс · ${hrsTxt(cat.hours)} · <span id="pr">${money(cat.price)}</span>. Выберите, с кем и когда: мы предложим время подходящим преподавателям, первый свободный подтвердит.</p>
     <label>1. Преподаватель</label><div class="seg" id="s1"></div>
     <div id="s2box"><label>2. Тема</label><div class="seg" id="s2"></div></div>
     <label>3. Когда удобно <span class="muted">(до ${cfg.max_slots} вариантов)</span></label>
@@ -22,6 +22,8 @@ async function indivRequestSheet() {
     <p class="small muted">Первые преподаватели отвечают в течение ${cfg.first_minutes} мин, всего ждём до ${Math.round(cfg.total_minutes / 60 * 10) / 10} ч. После подтверждения время держится ${S.settings.schedule.hold_minutes} мин — нужно оплатить и загрузить чек.</p>
     <button class="btn ghost" id="mgr">Записаться через менеджера</button>`, (el) => {
     const drawT = () => {
+      const prices = cat.teachers.map((t) => t.price ?? cat.price), t0 = teacherObj();
+      q(el, "#pr").textContent = (t0 ? "" : (new Set(prices).size > 1 ? "от " : "")) + money(t0 ? (t0.price ?? cat.price) : Math.min(cat.price, ...prices));
       q(el, "#s1").innerHTML = [`<button data-t="" class="${st.teacher === "" ? "on" : ""}">Любой</button>`, ...cat.teachers.map((t) => `<button data-t="${t.user_id}" class="${st.teacher === t.user_id ? "on" : ""}">${esc(t.display_name)}</button>`)].join("");
       el.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { st.teacher = b.dataset.t; if (st.topic && !topicsFor().some((x) => x.id === st.topic)) st.topic = ""; st.slots = []; haptic(); drawT(); drawP(); drawH(); drawSel(); });
     };

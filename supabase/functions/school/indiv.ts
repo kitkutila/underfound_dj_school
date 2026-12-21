@@ -1,6 +1,7 @@
 // Индивидуальные уроки: резидент выбирает преподавателя, тему и время → предложение подходящим преподавателям.
 // Справедливость: первые N минут предложение видят преподаватели с наименьшей загрузкой за 30 дней, потом все подходящие.
 import { db, esc, fail, fmtDateTime, local, localToUtc, notifyStaff, notifyUser, weekdayOf } from "./core.ts";
+import { privatePrice } from "./pricing.ts";
 
 const HOUR = 3600_000;
 export const indivCfg = (s: any) => ({ first_minutes: 15, total_minutes: 180, first_count: 2, min_lead_hours: 4, window_days: 21, max_slots: 5, max_open: 3, fair_days: 30, ...(s?.indiv ?? {}) });
@@ -133,7 +134,7 @@ export function makeIndiv(H: any) {
       const all = isStaff(user) && p.all;
       const [{ data: topics }, { data: ts }, { data: tt }] = await Promise.all([
         db.from("lesson_topics").select("*").order("sort").order("name"),
-        db.from("teachers").select("user_id,display_name,bio,style,active").eq("active", true).order("display_name"),
+        db.from("teachers").select("user_id,display_name,bio,style,active,private_fee").eq("active", true).order("display_name"),
         db.from("teacher_topics").select("*"),
       ]);
       const today = local(new Date()).date, dates: string[] = [];
@@ -143,8 +144,8 @@ export function makeIndiv(H: any) {
       }
       return {
         topics: (topics ?? []).filter((t: any) => all || t.active),
-        teachers: (ts ?? []).filter((t: any) => t.user_id !== user.id).map((t: any) => ({ ...t, topic_ids: (tt ?? []).filter((x: any) => x.teacher_id === t.user_id).map((x: any) => x.topic_id) })),
-        dates, price: s.prices.weekend_lesson, hours: s.schedule.lesson_minutes / 60,
+        teachers: (ts ?? []).filter((t: any) => t.user_id !== user.id).map(({ private_fee: _pf, ...t }: any) => ({ ...t, price: privatePrice(s, { private_fee: _pf }), topic_ids: (tt ?? []).filter((x: any) => x.teacher_id === t.user_id).map((x: any) => x.topic_id) })),
+        dates, price: privatePrice(s), hours: s.schedule.lesson_minutes / 60,
         cfg: { max_slots: conf.max_slots, min_lead_hours: conf.min_lead_hours, first_minutes: conf.first_minutes, total_minutes: conf.total_minutes },
       };
     },
@@ -208,9 +209,10 @@ export function makeIndiv(H: any) {
         .eq("teacher_id", user.id).eq("status", "pending").lte("visible_from", new Date().toISOString());
       const out: any[] = [];
       for (const o of (offs ?? []).filter((x: any) => x.request?.status === "open" && new Date(x.request.expires_at) > new Date())) {
+        const { data: me } = await db.from("teachers").select("private_fee").eq("user_id", user.id).maybeSingle();
         const fit = await match(s, { teacherId: user.id, topicId: o.request.topic_id, slots: o.slots, studentId: o.request.student_id, hours: Number(o.request.hours) });
         const slots = fit[0]?.slots ?? [];
-        if (slots.length) out.push({ id: o.id, topic: o.request.topic?.name ?? null, slots, student: uname(o.request.student), hours: Number(o.request.hours), price: s.prices.weekend_lesson, expires_at: o.request.expires_at, specific: !!o.request.teacher_id });
+        if (slots.length) out.push({ id: o.id, topic: o.request.topic?.name ?? null, slots, student: uname(o.request.student), hours: Number(o.request.hours), price: privatePrice(s, me), expires_at: o.request.expires_at, specific: !!o.request.teacher_id });
       }
       return out;
     },
@@ -227,9 +229,9 @@ export function makeIndiv(H: any) {
       const { data: claim } = await db.from("indiv_requests").update({ status: "taken", taken_by: user.id, closed_at: new Date().toISOString() }).eq("id", r.id).eq("status", "open").select("id").maybeSingle();
       if (!claim) fail("Это предложение уже забрал другой преподаватель");
       try {
-        const { data: t } = await db.from("teachers").select("setup_id,display_name").eq("user_id", user.id).single();
+        const { data: t } = await db.from("teachers").select("setup_id,display_name,private_fee").eq("user_id", user.id).single();
         if (!t) return fail("Преподаватель не найден");
-        const pol = policyOf(s), amount = price(s, "weekend_lesson");
+        const pol = policyOf(s), amount = privatePrice(s, t);
         const { data: l, error } = await db.from("lessons").insert({
           student_id: r.student_id, teacher_id: user.id, setup_id: t.setup_id, starts_at: at.toISOString(), ends_at: new Date(+at + Number(r.hours) * HOUR).toISOString(),
           status: amount > 0 ? "hold" : "scheduled", hold_expires_at: amount > 0 ? new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString() : null,

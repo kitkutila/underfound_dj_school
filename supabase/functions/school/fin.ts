@@ -200,6 +200,29 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
 
 const uname = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "—");
 
+/** Мерч по товарам: выручка минус себестоимость проданных штук; списания (подарок, себе) показаны отдельно */
+async function merchProfit(fromIso: string, toIso: string) {
+  const pays = await fetchAll((a, b) => db.from("payments").select("ref_id,variant_id,amount").eq("purpose", "product").eq("status", "approved").gte("reviewed_at", fromIso).lt("reviewed_at", toIso).range(a, b));
+  const pids = [...new Set(pays.map((x: any) => x.ref_id).filter(Boolean))] as string[];
+  const vids = [...new Set(pays.map((x: any) => x.variant_id).filter(Boolean))] as string[];
+  const prods = await inChunks("products", "id,title,price", "id", pids);
+  const vars = await inChunks("merch_variants", "id,cost", "id", vids);
+  const by = new Map<string, any>();
+  for (const x of pays) {
+    const pr = prods.find((y: any) => y.id === x.ref_id); if (!pr) continue;
+    const units = Math.max(1, Math.round(x.amount / Math.max(1, pr.price)));
+    const cost = x.variant_id ? vars.find((v: any) => v.id === x.variant_id)?.cost : null;
+    const r = by.get(pr.id) ?? { title: pr.title, units: 0, revenue: 0, cost: 0, no_cost_units: 0 };
+    r.units += units; r.revenue += x.amount;
+    if (cost != null) r.cost += cost * units; else r.no_cost_units += units;
+    by.set(pr.id, r);
+  }
+  const items = [...by.values()].map((r) => ({ ...r, profit: r.revenue - r.cost })).sort((a, b) => b.revenue - a.revenue);
+  const { data: wo } = await db.from("merch_writeoffs").select("reason,qty,unit_cost").gte("created_at", fromIso).lt("created_at", toIso);
+  const written: Record<string, { units: number; cost: number }> = { gift: { units: 0, cost: 0 }, self: { units: 0, cost: 0 }, other: { units: 0, cost: 0 } };
+  for (const w of wo ?? []) { written[w.reason].units += w.qty; written[w.reason].cost += (w.unit_cost ?? 0) * w.qty; }
+  return { items, revenue: sum(items.map((x) => x.revenue)), cost: sum(items.map((x) => x.cost)), profit: sum(items.map((x) => x.profit)), written_off: written };
+}
 /** «Деньги»: вместо начисленной зарплаты — аванс и выплаты, которые реально ушли за период */
 async function cashPart(from: string, to: string, fromIso: string, toIso: string, accrued: number, net: number, expTotal: number) {
   const { data: adv } = await db.from("teacher_advances").select("amount").gte("created_at", fromIso).lt("created_at", toIso);
@@ -445,10 +468,11 @@ export async function financeReport(s: Record<string, any>, from: string, to: st
       const n = ls.filter((l) => l.setup_id === st.id).length, cap = schoolDays * slots;
       return { setup: st.name, lessons: n, capacity: cap, pct: cap ? Math.round(100 * n / cap) : 0 };
     });
+    const merch = await merchProfit(fromIso, toIso);
     const cash = await cashPart(from, to, fromIso, toIso, pay.total, gross - refundsTotal, expTotal);
     const partners = await partnersPart(gross - refundsTotal - expTotal, from, to);
     return {
-      from, to, cash, partners,
+      from, to, cash, partners, merch,
       income: { gross, refunds: refundsTotal, net: gross - refundsTotal, by },
       expense: { total: expTotal, payroll: pay.total, rent: rentTotal, ...ex },
       profit: gross - refundsTotal - expTotal,

@@ -137,12 +137,12 @@ function rentBetween(fin: any, from: string, to: string): { month: string; amoun
 }
 /**
  * Зарплаты преподавателей за период [from; to] (локальные даты, включительно).
- * За каждый проведённый урок (проведён / не пришёл) преподаватель получает pay_pct % от оплаты ученика за этот урок:
- * абонемент — оплата ÷ число уроков, пробный и индив — оплата целиком. Если оплаты нет (по сертификату, бесплатно) — берём цену по прайсу.
+ * Пробный урок — вся оплата ученика уходит преподавателю. Урок абонемента — фиксированная ставка (у преподавателя rate_per_lesson, иначе общая settings.payroll.teacher_lesson);
+ * если ставки нет — pay_pct % от оплаты (оплата ÷ число уроков). Индив — pay_pct % от оплаты. Доплата за перенос идёт только школе. Если оплаты нет (по сертификату, бесплатно) — берём цену по прайсу.
  */
 export async function payrollFor(s: any, from: string, to: string, onlyTeacher?: string) {
   const fromIso = localToUtc(from, 0).toISOString(), toIso = localToUtc(addDays(to, 1), 0).toISOString();
-  const { data: teachers } = await db.from("teachers").select("user_id,display_name,pay_pct,active");
+  const { data: teachers } = await db.from("teachers").select("user_id,display_name,pay_pct,rate_per_lesson,active");
   const lessons = await fetchAll((a, b) => {
     let q = db.from("lessons").select("id,teacher_id,subscription_id,starts_at, student:users!lessons_student_id_fkey(first_name,last_name,username)")
       .in("status", ["done", "no_show"]).gte("starts_at", fromIso).lt("starts_at", toIso).order("starts_at").range(a, b);
@@ -175,7 +175,7 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
     frontier = rest.map((f) => ({ id: f.id, cur: pm.get(f.cur) as string })).filter((f) => f.cur);
   }
   const by = new Map<string, any>();
-  for (const t of teachers ?? []) by.set(t.user_id, { user_id: t.user_id, name: t.display_name, pay_pct: t.pay_pct ?? 0, active: t.active, lessons: 0, base: 0, payout: 0, items: [] as any[] });
+  for (const t of teachers ?? []) by.set(t.user_id, { user_id: t.user_id, name: t.display_name, pay_pct: t.pay_pct ?? 0, rate: (t.rate_per_lesson ?? 0) > 0 ? Number(t.rate_per_lesson) : Number(s.payroll?.teacher_lesson ?? 0), active: t.active, lessons: 0, base: 0, payout: 0, items: [] as any[] });
   const byMonth: Record<string, number> = {};
   const nm = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "—");
   for (const l of lessons) {
@@ -183,7 +183,9 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
     let base = 0, kind = "indiv";
     if (l.subscription_id) { base = subBase.get(l.subscription_id) ?? 0; kind = subs.find((x) => x.id === l.subscription_id)?.kind === "trial" ? "trial" : "course"; }
     else base = indivBase.get(l.id) ?? (pr.weekend_lesson ?? 0);
-    const pay = Math.round(base * t.pay_pct / 100);
+    // пробный — вся оплата преподавателю; урок абонемента — фиксированная ставка (если задана), иначе процент; индив — процент.
+    // Доплата за перенос в зарплату не входит: она целиком остаётся школе.
+    const pay = kind === "trial" ? Math.round(base) : kind === "course" && t.rate > 0 ? t.rate : Math.round(base * t.pay_pct / 100);
     t.lessons++; t.base += Math.round(base); t.payout += pay;
     t.items.push({ at: l.starts_at, student: nm(l.student), kind, base: Math.round(base), pay });
     const mk = monthKey(local(new Date(l.starts_at)).date);
@@ -380,7 +382,7 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
         const x = B[m]; const inc = x.income - x.refunds; const ee = x.payroll + x.rent + x.utilities + x.operating + x.equipment_rent + x.equipment_sale + x.merch;
         return { month: m, income: inc, expense: ee, profit: inc - ee };
       }),
-      payroll: pay.teachers.map((t: any) => ({ name: t.name, pay_pct: t.pay_pct, lessons: t.lessons, base: t.base, payout: t.payout })),
+      payroll: pay.teachers.map((t: any) => ({ name: t.name, pay_pct: t.pay_pct, rate: t.rate, lessons: t.lessons, base: t.base, payout: t.payout })),
       rent, load,
     };
   },

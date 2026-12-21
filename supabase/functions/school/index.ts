@@ -761,7 +761,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const { count } = await db.from("lessons").select("id", { count: "exact", head: true }).eq("teacher_id", user.id).in("status", ["done", "no_show"]).gte("starts_at", monthStart.toISOString());
     const s = await getSettings();
     const pr = await payrollFor(s, l.date.slice(0, 8) + "01", l.date, user.id);
-    return { teacher: t, lessons, availability: avail, month_lessons: count ?? 0, month_payout: pr.total, pay_pct: t?.pay_pct ?? 0 };
+    return { teacher: t, lessons, availability: avail, month_lessons: count ?? 0, month_payout: pr.total, pay_pct: t?.pay_pct ?? 0, pay_rate: (t?.rate_per_lesson ?? 0) > 0 ? t.rate_per_lesson : (s.payroll?.teacher_lesson ?? 0) };
   },
   async lesson_mark({ user, p }) {
     const { data: l } = await db.from("lessons").select("*").eq("id", p.lesson_id).maybeSingle();
@@ -902,6 +902,12 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       if (!has(user, "owner")) fail("Процент меняет фаундер", 403);
       const pct = Number(p.pay_pct); if (!(pct >= 0 && pct <= 100)) fail("Процент — от 0 до 100");
       patch.pay_pct = Math.round(pct);
+    }
+    if (p.rate_per_lesson !== undefined) {
+      if (!has(user, "owner")) fail("Ставку меняет фаундер", 403);
+      const r = p.rate_per_lesson === "" || p.rate_per_lesson == null ? 0 : Number(p.rate_per_lesson);
+      if (!(r >= 0 && r <= 10_000_000)) fail("Ставка — неотрицательное число");
+      patch.rate_per_lesson = Math.round(r);
     }
     await db.from("teachers").upsert(patch); return { ok: true };
   },
@@ -1254,12 +1260,12 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   // ===== Владелец =====
   async settings_get({ user, s }) {
     need(user, "owner", "admin");
-    const { internal: _i, finance, ...rest } = s;
-    return has(user, "owner") ? { ...rest, finance } : rest;
+    const { internal: _i, finance, payroll, ...rest } = s;
+    return has(user, "owner") ? { ...rest, finance, payroll } : rest;
   },
   async settings_set({ user, p }) {
     need(user, "owner", "admin");
-    if (!["school", "schedule", "prices", "policy", "payment", "offer", "bootstrap", "team", "finance", "indiv", "proposal"].includes(p.key)) fail("Нельзя менять этот раздел");
+    if (!["school", "schedule", "prices", "policy", "payment", "offer", "bootstrap", "team", "finance", "indiv", "proposal", "payroll"].includes(p.key)) fail("Нельзя менять этот раздел");
     if (p.key !== "prices" && !has(user, "owner")) fail("Этот раздел меняет только фаундер", 403);
     let value = p.value;
     if (p.key === "school") {
@@ -1272,6 +1278,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       if (rows.some((r: any) => !(r.from >= 1 && r.from <= 12 && r.to >= 1 && r.to <= 12))) fail("Месяцы аренды — от 1 до 12");
       if (value?.rent_from && !/^\d{4}-\d{2}$/.test(value.rent_from)) fail("Неверный месяц начала аренды");
       value = { rent: rows, rent_from: value?.rent_from || "0000-00" };
+    }
+    if (p.key === "payroll") {
+      // сколько школа платит преподавателю за проведённый урок абонемента (не показывается гостям: в publicSettings этого раздела нет)
+      const x = Number(value?.teacher_lesson);
+      value = { teacher_lesson: isNaN(x) || x < 0 ? 0 : Math.min(10_000_000, Math.round(x)) };
     }
     if (p.key === "indiv" || p.key === "proposal") {
       const n = (v: any, d: number, mn: number, mx: number) => { const x = Number(v); return isNaN(x) || v === "" || v == null ? d : Math.max(mn, Math.min(mx, Math.round(x))); };

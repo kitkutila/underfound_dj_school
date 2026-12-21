@@ -20,11 +20,11 @@ async function aCosts(box, sid) {
 const PAY_KIND = { course: "курс", trial: "пробный", indiv: "индив" };
 async function costsPayroll(box) {
   const d = await api("payroll_report", { month: (S.sub.cm ||= localDate().slice(0, 7)) });
-  const noPct = d.teachers.filter((t) => !t.pay_pct && t.lessons > 0);
+  const noPct = d.teachers.filter((t) => t.lessons > 0 && t.items.some((i) => !i.pay));
   box.innerHTML = monthBar("cm") + `<div class="stat" style="margin-top:10px"><span class="muted small">К выплате преподавателям за месяц</span><b>${money(d.total)}</b></div>
-    <p class="small muted">Начисляется само: процент преподавателя от оплаты ученика за каждый проведённый урок (для абонемента — оплата ÷ число уроков). Процент задаётся в анкете преподавателя.</p>
-    ${noPct.length ? `<div class="card" style="border-color:#4d3a1a"><p>У ${noPct.map((t) => esc(t.name)).join(", ")} не задан процент — зарплата 0.</p><button class="btn sm primary" id="toTeam">Задать в «Команда → Преподаватели»</button></div>` : ""}
-    ${d.teachers.map((t) => `<details class="card" data-k="pr-${t.user_id}" ${isOpen("pr-" + t.user_id) ? "open" : ""}><summary>${esc(t.name)} · ${t.pay_pct}% · ${t.lessons} ур. · <b>${money(t.payout)}</b></summary>
+    <p class="small muted">Начисляется само: за урок абонемента — фиксированная ставка, за пробный — вся оплата ученика, за индив — процент преподавателя от оплаты. Доплата за перенос в зарплату не входит. Ставка и процент задаются в анкете преподавателя.</p>
+    ${noPct.length ? `<div class="card" style="border-color:#4d3a1a"><p>У ${noPct.map((t) => esc(t.name)).join(", ")} есть уроки без начисления: не задана ставка или процент.</p><button class="btn sm primary" id="toTeam">Задать в «Команда → Преподаватели»</button></div>` : ""}
+    ${d.teachers.map((t) => `<details class="card" data-k="pr-${t.user_id}" ${isOpen("pr-" + t.user_id) ? "open" : ""}><summary>${esc(t.name)} · ${t.rate ? money(t.rate) + " за урок" : t.pay_pct + "%"} · ${t.lessons} ур. · <b>${money(t.payout)}</b></summary>
       ${t.items.map((i) => `<div class="list-item"><div class="row between"><span>${fdt(i.at)} · ${esc(i.student)}</span><b>${money(i.pay)}</b></div><p class="small muted">${PAY_KIND[i.kind] || i.kind}, база ${money(i.base)}</p></div>`).join("") || `<p class="small muted">Проведённых уроков нет.</p>`}</details>`).join("") || empty("Преподавателей пока нет.")}`;
   bindMonthBar(box, "cm"); bindOpen(box);
   const tt = q(box, "#toTeam"); if (tt) tt.onclick = () => adminGo("team", "teachers");
@@ -199,6 +199,10 @@ async function aSettings(box) {
       <p class="small muted">Резидент выбирает время, система находит подходящих преподавателей (по темам, окнам и свободной студии) и сначала предлагает тем, у кого меньше всего индивов за период.</p>
       ${[["first_count", "Сколько преподавателей получают заявку сразу"], ["first_minutes", "Через сколько минут подключаем остальных"], ["total_minutes", "Сколько всего ждём ответа, мин"], ["min_lead_hours", "Записаться можно не позже чем за, ч"], ["window_days", "Окно записи вперёд, дн."], ["max_slots", "Вариантов времени в одной заявке"], ["max_open", "Активных заявок у одного резидента"], ["fair_days", "Период для справедливой раздачи, дн."]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(st.indiv || {})[k] ?? ""}">`).join("")}
       <button class="btn primary" data-save="indiv">Сохранить</button></div>
+    <div class="card" id="prl"><h3>Зарплата преподавателей</h3>
+      <p class="small muted">Видят только фаундеры. За проведённый урок абонемента преподаватель получает фиксированную сумму (у конкретного преподавателя можно задать свою ставку в «Команда → Преподаватели»). За пробный урок вся оплата ученика уходит преподавателю. Доплата за перенос целиком остаётся школе. Индивы считаются по проценту преподавателя.</p>
+      <label>Преподавателю за урок абонемента, ₸</label><input type="number" data-k="teacher_lesson" value="${(st.payroll && st.payroll.teacher_lesson) || 0}">
+      <button class="btn primary" data-save="payroll">Сохранить</button></div>
     <div class="card" id="prp"><h3>Предложения менеджера</h3>
       ${[["hold_minutes", "Держим время после отправки, мин"], ["extend_minutes", "Продление (один раз), мин"], ["remind_before_minutes", "Напомнить за … мин до конца"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(st.proposal || {})[k] ?? ""}">`).join("")}
       <button class="btn primary" data-save="proposal">Сохранить</button></div>
@@ -210,7 +214,7 @@ async function aSettings(box) {
     await run(() => api("settings_set", { key: "team", value: { ...(st.team || {}), teacher_approval: q(box, "#appr").checked } }), "Сохранено");
     const me = await api("me"); S.settings = me.settings;
   };
-  const cardOf = { prices: "#pr", schedule: "#sc", policy: "#pol", school: "#sch", payment: "#pay", offer: "#of", indiv: "#ind", proposal: "#prp" };
+  const cardOf = { prices: "#pr", schedule: "#sc", policy: "#pol", school: "#sch", payment: "#pay", offer: "#of", indiv: "#ind", proposal: "#prp", payroll: "#prl" };
   box.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
     const key = b.dataset.save; const c = q(box, cardOf[key]);
     const value = { ...(key === "policy" ? S.settings.policy : st[key]) };

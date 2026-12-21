@@ -115,14 +115,15 @@ async function teamTeachers(box) {
     ${reqs.length ? `<h3>На согласовании</h3>` + reqs.map((r) => `<div class="card"><b>${esc(uname(r.user))}</b>${ulink(r.user)}<p class="small muted">Предложил: ${esc(uname(r.by))}${r.note ? " · " + esc(r.note) : ""}</p>
       ${isF ? `<div class="row"><button class="btn sm primary" data-ap="${r.id}">Одобрить</button><button class="btn sm danger" data-rj="${r.id}">Отклонить</button></div>` : `<span class="chip warn">ждёт фаундера</span>`}</div>`).join("") : ""}
     <h3 style="margin-top:16px">Анкеты преподавателей <span class="muted">${list.length}</span></h3>
-    ${list.map((t) => `<details class="card" data-k="t-${t.user_id}" ${isOpen("t-" + t.user_id) ? "open" : ""}><summary>${esc(t.display_name || uname(t.user))}${isF ? ` <span class="chip ${t.pay_pct ? "ok" : "warn"}">${t.pay_pct ? t.pay_pct + "%" : "% не задан"}</span>` : ""}${t.active ? "" : ' <span class="chip">скрыт</span>'} <span class="chip" title="индивов за 30 дней">индивов: ${t.indiv_30d ?? 0}</span></summary>
+    ${list.map((t) => `<details class="card" data-k="t-${t.user_id}" ${isOpen("t-" + t.user_id) ? "open" : ""}><summary>${esc(t.display_name || uname(t.user))}${isF ? ` <span class="chip ok">${t.rate_per_lesson ? t.rate_per_lesson + " ₸" : t.pay_pct ? t.pay_pct + "%" : "по общей ставке"}</span>` : ""}${t.active ? "" : ' <span class="chip">скрыт</span>'} <span class="chip" title="индивов за 30 дней">индивов: ${t.indiv_30d ?? 0}</span></summary>
       <div data-t="${t.user_id}">
       <label>Имя на сайте</label><input data-f="display_name" value="${esc(t.display_name || "")}">
       <label>Стиль</label><input data-f="style" value="${esc(t.style || "")}" placeholder="House, Techno…">
       <label>О себе</label><textarea data-f="bio">${esc(t.bio || "")}</textarea>
       <label>Ссылки на миксы (через пробел)</label><input data-f="mix_links" value="${esc(t.mix_links || "")}">
-      ${isF ? `<label>Процент преподавателя от оплаты ученика, %</label><input data-f="pay_pct" type="number" min="0" max="100" value="${t.pay_pct || 0}">
-        <p class="small muted">Зарплата начисляется автоматически: этот процент от оплаты ученика за каждый проведённый урок. Для абонемента — оплата ÷ число уроков.</p>`
+      ${isF ? `<label>Ставка за урок абонемента, ₸ (пусто — общая из Настроек)</label><input data-f="rate_per_lesson" type="number" min="0" value="${t.rate_per_lesson || ""}">
+        <label>Процент от оплаты ученика (для индивов), %</label><input data-f="pay_pct" type="number" min="0" max="100" value="${t.pay_pct || 0}">
+        <p class="small muted">Зарплата начисляется автоматически: за урок абонемента — ставка, за пробный — вся оплата ученика, за индив — этот процент.</p>`
         : ""}
       <label>Темы индивов</label>${(cat.topics || []).map((tp) => `<label class="check"><input type="checkbox" data-tp="${tp.id}" ${(t.topic_ids || []).includes(tp.id) ? "checked" : ""}> <span>${esc(tp.name)}</span></label>`).join("") || `<p class="small muted">Темы добавляются в Настройках.</p>`}
       <p class="small muted">Заявки на индивы приходят только по отмеченным темам и только в окна преподавателя в Пт–Вс (их он задаёт в своём кабинете). «Индивов» — сколько он провёл или получил за 30 дней: по нему распределяем новые заявки поровну.</p>

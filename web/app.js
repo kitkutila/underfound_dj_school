@@ -868,7 +868,7 @@ async function renderTeacher() {
   $app.innerHTML = `<h1>Кабинет преподавателя</h1>
     <div class="card row between"><div><span class="small muted">Мой сетап</span><br><b>${mySetup ? esc(mySetup.name) : "не выбран"}</b></div><button class="btn sm ${mySetup ? "ghost" : "primary"}" id="setup">${mySetup ? "Изменить" : "Выбрать"}</button></div>
     <div class="grid2"><div class="stat"><span class="muted small">Уроков в этом месяце</span><b>${d.month_lessons}</b></div>
-    <div class="stat"><span class="muted small">К выплате${d.teacher && d.teacher.pay_pct ? ` · ${d.teacher.pay_pct}%` : ""}</span><b>${money(d.month_payout)}</b></div></div>
+    <div class="stat"><span class="muted small">К выплате${d.pay_rate ? ` · ${money(d.pay_rate)} за урок` : d.teacher && d.teacher.pay_pct ? ` · ${d.teacher.pay_pct}%` : ""}</span><b>${money(d.month_payout)}</b></div></div>
     ${teacherOffersHtml(offers)}
     ${toMark.length ? `<h2>Отметьте прошедшие</h2>${toMark.map((l) => `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}</b></div><p>${esc(uname(l.student))}</p>
       <div class="row"><button class="btn sm primary" data-mark="${l.id}" data-s="done">Проведён</button><button class="btn sm danger" data-mark="${l.id}" data-s="no_show">Не пришёл</button><button class="btn sm ghost" data-l="${l.id}">Итоги</button></div></div>`).join("")}` : ""}

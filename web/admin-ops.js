@@ -105,9 +105,10 @@ async function stockProducts(box, category) {
 // ---------- МЕРЧ: приходы, остатки по размерам, себестоимость ----------
 let MERCH = null;
 async function merchBlock() {
-  const [stock, batches] = await Promise.all([api("merch_stock"), api("merch_batches_list", {})]);
-  MERCH = { stock, batches };
   const F = isOwner();
+  const [stock, batches, wos] = await Promise.all([api("merch_stock"), api("merch_batches_list", {}), F ? api("merch_writeoffs_list") : []]);
+  MERCH = { stock, batches };
+  const WR = { gift: "Подарок", self: "Себе", other: "Другое" };
   const byColor = (x) => { const m = new Map(); x.variants.forEach((v) => { if (!m.has(v.color)) m.set(v.color, []); m.get(v.color).push(v); }); return [...m.entries()]; };
   const items = (b) => b.items.map((i) => `${esc(i.size)}×${i.qty}`).join(" · ");
   return `<div class="row wrap"><button class="btn primary" id="mrAdd">+ Приход</button></div>
@@ -116,6 +117,7 @@ async function merchBlock() {
       ${byColor(x).map(([c, vs]) => `<div class="list-item"><b>${esc(c)}</b><div class="row wrap" style="margin-top:6px">${vs.map((v) => `<button class="btn sm ${v.qty ? "" : "ghost"}" data-va="${v.id}">${esc(v.size)}: <b>${v.qty}</b></button>`).join("")}</div></div>`).join("")}
       ${F ? `<button class="btn sm ghost" data-pe="${x.id}" data-var="1">Цена и показ на витрине</button>` : ""}
       ${!x.active && !F ? `<p class="small muted">Цену продажи назначает фаундер.</p>` : ""}</details>`).join("") || empty("Приходов пока не было. Нажмите «+ Приход».")}
+    ${F && wos.length ? `<details class="card" data-k="mr-wo" ${isOpen("mr-wo") ? "open" : ""}><summary>Списания (${wos.length})</summary>${wos.map((w) => `<div class="list-item"><div class="row between"><span>${esc(w.title)} · ${esc(w.color)} · ${esc(w.size)} × ${w.qty}</span><span class="chip">${WR[w.reason]}</span></div><p class="small muted">${fdt(w.created_at)}${w.comment ? " · " + esc(w.comment) : ""}${w.cost != null ? ` · себестоимость ${money(w.cost)}` : ""}</p></div>`).join("")}</details>` : ""}
     <h3 style="margin-top:14px">Приходы <span class="muted">${batches.length}</span></h3>
     ${batches.slice(0, 30).map((b) => `<div class="card"><div class="row between"><b>${esc(b.title)} · ${esc(b.color)}</b><span>${b.qty} шт.</span></div>
       <p class="small muted">${fdt(b.created_at)} · внёс: ${esc(b.author)}${b.note ? " · " + esc(b.note) : ""}</p><p class="small">${items(b)}</p>
@@ -129,8 +131,18 @@ function bindMerch(box) {
     sheet(`<h2>Остаток</h2><p>${esc(v.title)} · ${esc(v.color)} · ${esc(v.size)}</p>${v.cost != null ? `<p class="small muted">Себестоимость штуки: ${money(v.cost)}</p>` : ""}
       <label>Сколько сейчас на складе</label><input id="qq" type="number" min="0" value="${v.qty}">
       <p class="small muted">Используйте, если пересчитали склад и цифры разошлись. Новые поступления вносите через «+ Приход».</p>
-      <button class="btn primary" id="go">Сохранить</button>`, (el) => {
+      <button class="btn primary" id="go">Сохранить остаток</button>
+      ${isOwner() ? `<h3 style="margin-top:16px">Списать</h3><p class="small muted">Подарок, себе или другое — штуки уйдут со склада и не пойдут в продажу.</p>
+      <label>Причина</label><select id="wr"><option value="gift">Подарок</option><option value="self">Себе</option><option value="other">Другое</option></select>
+      <label>Сколько штук</label><input id="wq" type="number" min="1" max="${v.qty}" value="1">
+      <label id="wcl">Кому дарим</label><input id="wc" placeholder="Имя, повод">
+      <button class="btn danger" id="wo">Списать</button>` : ""}`, (el) => {
       q(el, "#go").onclick = async () => { await run(() => api("merch_variant_adjust", { id: v.id, qty: val(el, "#qq") }), "Сохранено"); closeSheet(); renderAdmin(); };
+      const wr = q(el, "#wr");
+      if (wr) {
+        wr.onchange = () => { q(el, "#wcl").textContent = wr.value === "gift" ? "Кому дарим" : wr.value === "self" ? "Комментарий (необязательно)" : "Причина"; };
+        q(el, "#wo").onclick = async () => { await run(() => api("merch_writeoff", { variant_id: v.id, qty: val(el, "#wq"), reason: wr.value, comment: val(el, "#wc") }), "Списано"); closeSheet(); renderAdmin(); };
+      }
     });
   });
   box.querySelectorAll("[data-bc]").forEach((b) => b.onclick = () => costSheet(MERCH.batches.find((x) => x.id === b.dataset.bc)));

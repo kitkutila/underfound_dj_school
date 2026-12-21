@@ -104,6 +104,31 @@ export const merchActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     return { ok: true };
   },
 
+  /** Списание (фаундер): подарок, себе или другое; для подарка обязательно «кому» в комментарии */
+  async merch_writeoff({ user, p }) {
+    need(user, "owner");
+    const qty = Math.round(Number(p.qty));
+    if (!(qty > 0) || qty > 10000) fail("Укажите количество");
+    const reason = ["gift", "self", "other"].includes(p.reason) ? p.reason : fail("Выберите причину");
+    const comment = clean(p.comment, 300);
+    if (reason === "gift" && !comment) fail("Укажите, кому дарим");
+    if (reason === "other" && !comment) fail("Укажите причину в комментарии");
+    const { data: v } = await db.from("merch_variants").select("*").eq("id", p.variant_id ?? "").maybeSingle();
+    if (!v) fail("Позиция не найдена", 404);
+    if (v!.qty < qty) fail(`На складе только ${v!.qty} шт.`);
+    await db.from("merch_variants").update({ qty: v!.qty - qty }).eq("id", v!.id);
+    await db.from("merch_writeoffs").insert({ variant_id: v!.id, product_id: v!.product_id, color: v!.color, size: v!.size, qty, reason, comment: comment || null, unit_cost: v!.cost ?? null, created_by: user.id });
+    await recomputeStock(v!.product_id);
+    return { ok: true, left: v!.qty - qty };
+  },
+  async merch_writeoffs_list({ user }) {
+    need(user, "owner");
+    const { data } = await db.from("merch_writeoffs").select("*").order("created_at", { ascending: false }).limit(100);
+    const pids = [...new Set((data ?? []).map((x: any) => x.product_id))];
+    const { data: prods } = pids.length ? await db.from("products").select("id,title").in("id", pids) : { data: [] };
+    return (data ?? []).map((x: any) => ({ id: x.id, title: (prods ?? []).find((y: any) => y.id === x.product_id)?.title ?? "—", color: x.color, size: x.size, qty: x.qty, reason: x.reason, comment: x.comment, cost: x.unit_cost != null ? x.unit_cost * x.qty : null, created_at: x.created_at }));
+  },
+
   /** История приходов */
   async merch_batches_list({ user, p }) {
     need(user, "admin", "owner");

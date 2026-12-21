@@ -15,6 +15,7 @@ const GROUPS = [
   { id: "certs", name: "Сертификаты", subs: [["active", "Активные"], ["used", "Использованные"], ["add", "Добавить сертификат"]] },
   { id: "costs", name: "Затраты", subs: [["payroll", "Зарплаты преподавателей", 1], ["adv", "Авансы"], ["rent", "Аренда", 1], ["util", "Ком. услуги"], ["oper", "Оперативные затраты"], ["equip", "Покупка оборудования"], ["merch", "Изготовление мерча"]] },
   { id: "report", name: "Итоги", owner: 1, subs: [["income", "Доход"], ["expense", "Расход"], ["profit", "Прибыль"]] },
+  { id: "debts", name: "Долги", subs: [] },
   { id: "settings", name: "Настройки", subs: [] },
 ];
 const REFUND_ST = { pending: ["нужно вернуть", "warn"], sent: ["ждём подтверждения", "acc"], confirmed: ["получен клиентом", "ok"], not_needed: ["без возврата", ""] };
@@ -75,7 +76,7 @@ async function renderAdmin() {
   const box = q($app, "#adm");
   api("admin_counts").then((c) => { S.counts = c; drawAdminSegs(); }).catch(() => {});
   const sid = S.sub.gs[g.id];
-  const screens = { home: aHome, sched: aSched, course: aPipe, indiv: aPipe, rent: aPipe, stock: aStock, team: aTeam, certs: aCerts, costs: aCosts, report: aReport, settings: aSettings };
+  const screens = { home: aHome, sched: aSched, course: aPipe, indiv: aPipe, rent: aPipe, stock: aStock, team: aTeam, certs: aCerts, costs: aCosts, report: aReport, debts: aDebts, settings: aSettings };
   try { await screens[g.id](box, sid, g.id); bindLinks(box); } catch (e) { box.innerHTML = `<div class="card">Ошибка: ${esc(e.message)}</div>`; }
 }
 
@@ -95,7 +96,7 @@ function payActions(p) {
     ${p.reject_reason && p.status === "rejected" ? `<p class="small" style="color:var(--danger)">Причина отказа: ${esc(p.reject_reason)}</p>` : ""}
     ${p.status === "awaiting_receipt" ? `<p class="small muted">Ждём чек от клиента.</p>` : ""}
     <div class="row wrap" style="margin-top:6px">${p.receipt_path ? `<button class="btn sm" data-prc="${p.id}">Открыть чек</button>` : ""}
-    ${act ? `<button class="btn sm primary" data-pok="${p.id}">${p.receipt_path ? "Подтвердить" : "Оплачено (без чека)"}</button>${p.status !== "rejected" ? `<button class="btn sm danger" data-pno="${p.id}">Отклонить</button>` : ""}<button class="btn sm ghost" data-prp="${p.id}">${p.receipt_path ? "Заменить чек" : "Прикрепить чек"}</button><button class="btn sm danger" data-pdl="${p.id}" data-pp="${p.purpose}" data-pa="${p.amount}">Удалить заявку</button>` : ""}</div></div>`;
+    ${act ? `<button class="btn sm primary" data-pok="${p.id}">${p.receipt_path ? "Подтвердить" : "Оплачено (без чека)"}</button>${p.status !== "rejected" ? `<button class="btn sm danger" data-pno="${p.id}">Отклонить</button>` : ""}<button class="btn sm ghost" data-prp="${p.id}">${p.receipt_path ? "Заменить чек" : "Прикрепить чек"}</button>${["rental", "weekend_lesson"].includes(p.purpose) && p.status !== "pending" ? `<button class="btn sm ghost" data-pdebt="${p.id}" data-pa="${p.amount}">В долг</button>` : ""}<button class="btn sm danger" data-pdl="${p.id}" data-pp="${p.purpose}" data-pa="${p.amount}">Удалить заявку</button>` : ""}</div></div>`;
 }
 function bindPayActions(root, after) {
   const done = after || renderAdmin;
@@ -114,6 +115,13 @@ function bindPayActions(root, after) {
     q(el, "#go").onclick = async () => { await run(() => api("payment_delete", { id: b.dataset.pdl, reason: val(el, "#r") }), "Заявка удалена"); closeSheet(); done(); };
   }));
   root.querySelectorAll("[data-pok]").forEach((b) => b.onclick = async () => { await run(() => api("payment_review", { id: b.dataset.pok, approve: true }), "Подтверждено"); done(); });
+  root.querySelectorAll("[data-pdebt]").forEach((b) => b.onclick = () => sheet(`<h2>Записать в долг?</h2>
+    <p><b>${money(b.dataset.pa)}</b> будет записано как долг ученика, урок или аренда подтвердятся. Запись пойдёт на ваше имя: если долг не вернут, сумму удержат из вашей зарплаты.</p>
+    <label>Комментарий: почему в долг и когда обещали вернуть</label><input id="c" maxlength="300">
+    <button class="btn danger" id="go">Записать в долг</button><button class="btn ghost" id="no">Отмена</button>`, (el) => {
+    q(el, "#no").onclick = closeSheet;
+    q(el, "#go").onclick = async () => { if (!val(el, "#c").trim()) return toast("Напишите комментарий", true); await run(() => api("debt_add", { payment_id: b.dataset.pdebt, comment: val(el, "#c") }), "Записано в долг"); closeSheet(); done(); };
+  }));
   root.querySelectorAll("[data-pno]").forEach((b) => b.onclick = () => sheet(`<h2>Отклонить чек</h2><label>Причина (увидит клиент)</label><input id="r" value="Сумма или получатель не совпадают"><button class="btn danger" id="go">Отклонить</button>`, (el) => {
     q(el, "#go").onclick = async () => { await run(() => api("payment_review", { id: b.dataset.pno, approve: false, reason: val(el, "#r") }), "Отклонено"); closeSheet(); done(); };
   }));
@@ -172,6 +180,7 @@ function subCard(s, stage) {
     <p class="small">${trial ? "Пробный урок" : `Абонемент · ${s.day_pair === "mon_wed" ? "Пн+Ср" : "Вт+Чт"} ${s.start_hour}:00`} · ${esc(s.teacher && s.teacher.display_name)}</p>
     <p class="small muted">${ulink(s.student)}${s.student && s.student.phone ? " · " + esc(s.student.phone) : ""}${s.starts_on ? ` · с ${fdate(s.starts_on)}` : ""}</p>
     ${stage === "enrolled" ? `<p class="small muted">Прошло: ${s.used} · осталось: ${s.left} · переносов: ${s.transfers_used}${s.expires_on ? ` · до ${fdate(s.expires_on)}` : ""}</p>` : ""}
+    ${s.booking ? `<p class="small">${{ free: "Бесплатная бронь (без предоплаты)", prepay_wait: `Интерес от другого ученика, ответ до ${s.contest_deadline ? fdt(s.contest_deadline) : "—"}`, prepaid: `Предоплата внесена, остаток до ${s.rest_due_at ? fdt(s.rest_due_at) : "—"}`, full: "Оплачено полностью" }[s.booking] || ""}</p>` : ""}
     ${stage === "pay" ? payActions(s.payment) : ""}
     ${stage === "wait" ? `<p class="small muted">Оплачено${s.payment ? " " + money(s.payment.amount) : ""} · ждёт, пока освободится время. Старт ${s.starts_on ? fdate(s.starts_on) : "—"}</p>` : ""}
     ${stage === "closed" ? `<p class="small muted">${s.cancel_reason ? "Причина: " + esc(s.cancel_reason) + " · " : ""}${s.cancelled_at ? fdt(s.cancelled_at) : ""}</p>` : ""}
@@ -256,8 +265,10 @@ async function pipeBody(box, stage, group) {
     html += section("Черновики предложений", props.map(propCard).join(""), props.length || null);
     if (!leads.length && !reqs.length && !rents.length && !props.length) html += empty("Сейчас ничего не обсуждается.");
   } else if (stage === "wait") {
+    const bo = group === "course" ? await api("booking_overview") : { queue: [] };
+    html += section("Очередь на время", (bo.queue || []).map((x) => `<div class="card"><div class="row between"><b>${esc(x.student)}</b><span class="small muted">${fdt(x.created_at)}</span></div><p class="small">${esc(x.teacher)} · ${x.day_pair === "mon_wed" ? "Пн+Ср" : "Вт+Чт"} ${x.start_hour}:00 · старт ${fdate(x.start_date)}</p></div>`).join(""), (bo.queue || []).length || null);
     html += subs.map((s) => subCard(s, stage)).join("");
-    if (!subs.length) html += empty("Лист ожидания пуст. Сюда попадают оплаченные абонементы, которые стартуют позже: нужное время пока занято.");
+    if (!subs.length && !(bo.queue || []).length) html += empty("Лист ожидания пуст. Сюда попадают оплаченные абонементы, которые стартуют позже: нужное время пока занято.");
   } else if (stage === "enrolled") {
     html += subs.map((s) => subCard(s, stage)).join("") + lessons.map((l) => lessonCard(l, stage)).join("") + rents.map((r) => rentCard(r, stage)).join("");
     if (!subs.length && !lessons.length && !rents.length) html += empty(group === "rent" ? "Подтверждённых броней нет." : "Записанных нет.");

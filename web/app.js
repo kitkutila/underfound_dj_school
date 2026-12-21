@@ -128,7 +128,7 @@ const STATUS = {
   scheduled: ["запланирован", "acc"], hold: ["ждёт доплаты", "warn"], done: ["проведён", "ok"], no_show: ["не пришёл", "bad"], burned: ["сгорел", "bad"], moved: ["перенесён", ""],
   confirmed: ["подтверждена", "ok"], expired: ["истекла", ""],
   new: ["новая", "acc"], contacted: ["связались", "warn"], converted: ["купил", "ok"], lost: ["отказ", ""],
-  open: ["открыт", "warn"], in_progress: ["в работе", "acc"], redeemed: ["использован", ""],
+  debt: ["в долг", "warn"], open: ["открыт", "warn"], in_progress: ["в работе", "acc"], redeemed: ["использован", ""],
   taken: ["принята", "ok"], to_admin: ["у менеджера", "acc"], draft: ["черновик", ""], sent: ["отправлено", "warn"], opened: ["открыто", "acc"], accepted: ["принято", "ok"],
 };
 const chip = (s) => { const [t, c] = STATUS[s] || [s, ""]; return `<span class="chip ${c}">${esc(t)}</span>`; };
@@ -444,6 +444,22 @@ const lessonUpcoming = (l) => ["scheduled", "hold"].includes(l.status) && new Da
 const pastLessonsHtml = (past, title) => past.length ? `<details class="card"><summary>${title} (${past.length})</summary>${past.map((l) => `<div class="list-item"><div class="row between"><span>${fdt(l.starts_at)}</span>${chip(l.status)}</div>
   ${l.teacher_note ? `<p class="pre">${esc(l.teacher_note)}</p>` : ""}${l.homework ? `<p class="pre"><b>Домашка:</b> ${esc(l.homework)}</p>` : ""}</div>`).join("")}</details>` : "";
 
+function bookingBlock(s) {
+  if (s.status !== "pending_payment") return "";
+  if (!s.booking) return s.payment ? payBlock(s.payment) : "";
+  const pre = s.prepay_amount || 0, rest = Math.max(0, (s.total_amount || 0) - pre);
+  const card = (inner) => `<div class="card" style="background:var(--card2)">${inner}</div>`;
+  if (s.booking === "free" || s.booking === "prepay_wait") {
+    const wait = s.booking === "prepay_wait";
+    return card(`<b>${wait ? "На ваше время есть другой желающий" : "Бесплатная бронь"}</b>
+      <p class="small muted">${wait ? `Закрепите время предоплатой или откажитесь до <b>${fdt(s.contest_deadline)}</b>, иначе бронь снимется.` : "Время держится за вами, пока на него не появится другой желающий. Закрепите его предоплатой, тогда оно точно ваше."} Предоплата ${money(pre)} (30%), остаток ${money(rest)} вносится не позже чем за сутки до первого урока.</p>
+      ${s.payment ? payBlock(s.payment) : `<button class="btn primary" data-bkpay="${s.id}">Закрепить предоплатой ${money(pre)}</button>`}
+      <button class="btn ghost" data-bkno="${s.id}" data-pre="0">Отказаться от брони</button>`);
+  }
+  return card(`<b>Время закреплено</b>
+    <p class="small muted">Предоплата ${money(pre)} внесена. Остаток <b>${money(rest)}</b> нужно внести до <b>${fdt(s.rest_due_at)}</b>.</p>
+    ${s.payment ? payBlock(s.payment) : ""}<button class="btn ghost" data-bkno="${s.id}" data-pre="1">Отменить запись</button>`);
+}
 async function renderCourse(box) {
   box.innerHTML = `<p class="muted">Загрузка…</p>`;
   const d = await api("my_student");
@@ -457,6 +473,10 @@ async function renderCourse(box) {
       ${l.status === "scheduled" ? `<div class="row"><button class="btn sm ghost" data-move="${l.id}">Перенести</button><button class="btn sm danger" data-cancel="${l.id}">Отменить</button></div>` : ""}</div>`;
   };
   let html = "";
+  for (const w of d.queue || []) html += `<div class="card"><div class="row between"><h3>Очередь на время</h3><span class="chip warn">в очереди</span></div>
+    <p>${esc(w.teacher)} · ${SUB_DAYS[w.day_pair]} · ${hhmm(w.start_hour)} · старт ${fdate(w.start_date)}</p>
+    <p class="small muted">Это время сейчас забронировано другим учеником. Как только оно освободится, бронь достанется вам, и мы напишем.</p>
+    <button class="btn sm ghost" data-qc="${w.id}">Выйти из очереди</button></div>`;
   if (!subs.length) html += `<div class="card"><p>Пока нет абонемента.</p><button class="btn primary" id="toTrial">Записаться на пробный</button><button class="btn ghost" id="toCourseMgr">Записаться на абонемент</button></div>`;
   for (const s of subs) {
     const mine = lessons.filter((l) => l.subscription_id === s.id);
@@ -466,12 +486,23 @@ async function renderCourse(box) {
     html += `<div class="card"><div class="row between"><h3>${s.kind === "trial" ? "Пробный урок" : "Абонемент"}</h3>${chip(s.status)}</div>
       ${kv([["Дата начала", fdate(s.starts_on)], ["Действителен до", s.expires_on ? fdate(s.expires_on) : "после оплаты"], ["Преподаватель", esc(s.teacher && s.teacher.display_name)], ["Пройдено уроков", `${done}/${s.lessons_total}`], ["Бесплатных переносов", `${freeUsed}/1`], ["Платных переносов", `${paidUsed}/1`]])}
       <p class="small muted" style="margin:6px 0 0">Переносы: использовано / всего. Второй перенос платный.</p>
-      ${s.status === "pending_payment" && s.payment ? payBlock(s.payment) : ""}</div>
+      ${bookingBlock(s)}</div>
       <h3>Предстоящие уроки</h3>${up.length ? up.map(courseRow).join("") : `<p class="muted small">Предстоящих уроков нет.</p>`}`;
   }
   html += pastLessonsHtml(lessons.filter((l) => !lessonUpcoming(l) && !["moved", "cancelled"].includes(l.status)).reverse(), "Прошедшие уроки");
   box.innerHTML = html;
   bindPay(box);
+  box.querySelectorAll("[data-qc]").forEach((b) => b.onclick = async () => { await run(() => api("queue_cancel", { id: b.dataset.qc }), "Вы вышли из очереди"); renderCourse(box); });
+  box.querySelectorAll("[data-bkpay]").forEach((b) => b.onclick = async () => { const r = await run(() => api("booking_prepay_start", { id: b.dataset.bkpay })); if (r) renderCourse(box); });
+  box.querySelectorAll("[data-bkno]").forEach((b) => b.onclick = () => {
+    const prepaid = b.dataset.pre === "1";
+    sheet(`<h2>${prepaid ? "Отменить запись?" : "Отказаться от брони?"}</h2>
+      <p class="small muted">${prepaid ? "Предоплата возвращается, если до начала обучения осталось 14 дней и больше. Если меньше, предоплата не возвращается." : "Время освободится для других учеников."}</p>
+      <button class="btn danger" id="go">${prepaid ? "Отменить запись" : "Отказаться"}</button><button class="btn ghost" id="no">Назад</button>`, (el) => {
+      q(el, "#no").onclick = closeSheet;
+      q(el, "#go").onclick = async () => { const r = await run(() => api("booking_decline", { id: b.dataset.bkno })); closeSheet(); if (r) { toast(prepaid ? (r.refund_amount ? "Запись отменена, оформляем возврат предоплаты" : "Запись отменена") : "Бронь снята"); renderCourse(box); } };
+    });
+  });
   const tt = q(box, "#toTrial"); if (tt) tt.onclick = trialSheet;
   const cm = q(box, "#toCourseMgr"); if (cm) cm.onclick = subscriptionSheet;
   box.querySelectorAll("[data-move]").forEach((b) => b.onclick = () => transferSheet(b.dataset.move));

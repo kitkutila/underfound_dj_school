@@ -74,7 +74,7 @@ const fits = (c: Combo, sel: Sel, skip?: keyof Sel) =>
   (skip === "setup" || !sel.setup || c.setup_kind === sel.setup);
 const best = (list: Combo[]) => [...list].sort((a, b) => a.start_date.localeCompare(b.start_date) || a.load - b.load || a.hour - b.hour)[0] ?? null;
 
-export const bookingCfg = (s: any) => ({ prepay_pct: 30, contest_hours: 24, rest_hours_before: 24, refund_days: 14, free_release_hours: 24, ...(s.booking ?? {}) });
+export const bookingCfg = (s: any) => ({ prepay_pct: 30, contest_hours: 24, rest_hours_before: 24, refund_days: 14, free_release_hours: 6, ...(s.booking ?? {}) });
 
 /** Бесплатная бронь: 8 уроков в статусе «бронь» без срока; держится, пока на это время не появится интерес */
 export async function createFreeBooking(s: any, H: any, studentId: string, c: Combo) {

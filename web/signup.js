@@ -78,7 +78,7 @@ function rulesSheet(offer, trial, amount, h2, onConfirm, onBack) {
     <p class="small"><b>Коротко о главном</b></p>
     <ul class="small" style="margin:0 0 10px 18px;padding:0">
       <li>Занятия идут в закреплённое за вами время, в одни и те же дни и час.</li>
-      <li>Время закрепляется на срок оплаты. Оплата переводом, загрузите чек — администратор подтвердит запись.</li>
+      ${trial ? `<li>Время закрепляется на срок оплаты. Оплата переводом, загрузите чек — администратор подтвердит запись.</li>` : `<li>Бронь бесплатная: время держится за вами, пока на него не появится другой желающий. Тогда у вас будет 24 часа, чтобы закрепить его предоплатой ${(s.booking && s.booking.prepay_pct) || 30}% или отказаться. Остаток вносится не позже чем за сутки до первого урока. Предоплата возвращается, если до начала обучения осталось 14 дней и больше.</li>`}
       ${trial ? "" : `<li>Перенос урока — не позже чем за ${notice ?? 24} ч. Первый перенос бесплатный, второй — доплата ${money(fee)}, дальше урок сгорает.</li>`}
       <li>Отмена: за ${pol.cancel_h1 ?? 72} ч и раньше — без штрафа; ${pol.cancel_h2 ?? 24}–${pol.cancel_h1 ?? 72} ч — ${pol.cancel_p2 ?? 30}%; ${pol.cancel_h3 ?? 3}–${pol.cancel_h2 ?? 24} ч — ${pol.cancel_p3 ?? 50}%; менее ${pol.cancel_h3 ?? 3} ч — ${pol.cancel_p4 ?? 100}% стоимости.</li>
     </ul>
@@ -133,7 +133,8 @@ async function subPicker(kind = "subscription") {
         <div class="row" style="justify-content:space-between;gap:8px"><b>${trial ? esc(wdName(o.first)) : DAYS_FULL[o.day_pair]}</b><b>${money(o.amount)}</b></div>
         <div>${esc(o.teacher)} · ${hhmm(o.hour)}–${hhmm(o.hour + h2)}</div>
         <div class="small muted">${trial ? `Урок ${fmtD(o.first)}` : `${o.lessons} занятий · ${fmtD(o.first)} – ${fmtD(o.last)}`}</div>
-        <button class="btn sm primary" data-o="${i}" style="margin-top:8px">Выбрать</button></div>`).join("");
+        ${o.contested ? `<div class="small" style="color:var(--warn);margin-top:4px">Время сейчас забронировано другим. Можно встать в очередь: мы спросим держателя брони.</div>` : ""}
+        <button class="btn sm primary" data-o="${i}" style="margin-top:8px">${o.contested ? "Встать в очередь" : "Выбрать"}</button></div>`).join("");
     const result = !data.count
       ? `<div class="card"><b>Нет подходящих вариантов</b><p class="small muted">${any ? "Измените условия или запишитесь через менеджера." : "Свободного времени для самостоятельной записи пока нет — запишитесь через менеджера."}</p></div>`
       : `<p class="small muted">${data.count > data.offers.length ? `Ближайшие ${data.offers.length} из ${data.count}. Уточните условия ниже, чтобы увидеть другие.` : "Готовые предложения — выберите подходящее."}</p>${offers}`;
@@ -148,7 +149,7 @@ async function subPicker(kind = "subscription") {
         <label>Уровень</label>${chips("level", o.levels.map((k) => [k, cat.levels[k]]), "Любой")}
         ${any ? `<button class="btn sm ghost" id="reset" style="margin:8px 0">Сбросить выбор</button>` : ""}
       </details>
-      <p class="small muted">После выбора вы увидите правила школы и оферту. Время закрепляется за вами на время оплаты, администратор подтвердит запись по чеку.</p>
+      <p class="small muted">После выбора вы увидите правила школы и оферту. ${trial ? "Время закрепляется за вами на время оплаты, администратор подтвердит запись по чеку." : "Бронь бесплатная. Чтобы закрепить время за собой, внесите предоплату 30%."}</p>
       <button class="btn ghost" id="mgr">Записаться через менеджера</button>`;
     body.scrollTop = top;
     bindLinks(body);
@@ -173,6 +174,29 @@ async function subPicker(kind = "subscription") {
 }
 
 function subSelfDone(r, pk, trial) {
+  if (r.queued) {
+    const dl = new Date(r.deadline).toLocaleString("ru-RU", { timeZone: TZ, day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+    return sheet(`<h2>Вы в очереди</h2>
+      <p class="muted">${esc(pk.teacher)} · ${SUB_DAYS[pk.day_pair]} · ${hhmm(pk.hour)} · старт ${fmtD(r.start_date)}.</p>
+      <p>Это время сейчас забронировано другим учеником. Мы спросили его: у него есть сутки (до ${dl}), чтобы закрепить время предоплатой или отказаться. Вы ${r.position}-й в очереди на это время.</p>
+      <p class="small muted">Как только время освободится, бронь достанется вам, и мы сообщим. Если оно будет закреплено предоплатой, вы останетесь в очереди на случай отмены. Пока можно выбрать другое время.</p>
+      <button class="btn" id="ok">Понятно</button>`, (el) => { q(el, "#ok").onclick = () => { closeSheet(); render(); }; });
+  }
+  if (r.booking === "free") {
+    return sheet(`<h2>Время забронировано</h2>
+      <p class="muted">${esc(pk.teacher)} · ${SUB_DAYS[pk.day_pair]} · ${hhmm(pk.hour)} · старт ${fmtD(r.subscription.starts_on)}.</p>
+      <p>Бронь бесплатная: время держится за вами, пока на него не появится другой желающий. Тогда у вас будет 24 часа, чтобы закрепить его или отказаться.</p>
+      <p><b>Закрепить время за собой: предоплата ${money(r.prepay_amount)}</b> (30% от ${money(r.total)}). Остаток вносится не позже чем за сутки до первого урока.</p>
+      <button class="btn primary" id="pp">Закрепить предоплатой</button><button class="btn ghost" id="x">Позже</button>`, (el) => {
+      q(el, "#pp").onclick = async () => {
+        const d = await run(() => api("booking_prepay_start", { id: r.subscription.id })); if (!d) return;
+        sheet(`<h2>Предоплата</h2><p class="muted">Переведите сумму и загрузите чек. После проверки время будет закреплено.</p>${payBlock({ ...d.payment, status: d.payment.status || "awaiting_receipt" })}<button class="btn ghost" id="x2">Позже</button>`, (e2) => {
+          bindPay(e2, () => { closeSheet(); render(); }); q(e2, "#x2").onclick = () => { closeSheet(); render(); };
+        });
+      };
+      q(el, "#x").onclick = () => { closeSheet(); render(); };
+    });
+  }
   const until = new Date(r.hold_until).toLocaleTimeString("ru-RU", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
   sheet(`<h2>Место за вами</h2>
     <p class="muted">${esc(pk.teacher)} · ${trial ? "пробный урок" : SUB_DAYS[pk.day_pair]} · ${hhmm(pk.hour)}. Время закреплено до ${until}: оплатите и загрузите чек, иначе бронь снимется.</p>

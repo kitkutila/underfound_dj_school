@@ -129,7 +129,8 @@ export function makeBooking(H: any) {
       const cfg = bookingCfg(s);
       const rest = Math.max(0, (sub.total_amount ?? 0) - pay.amount);
       const first = localToUtc(sub.starts_on, sub.start_hour);
-      const due = new Date(first.getTime() - cfg.rest_hours_before * 3600_000);
+      // обычно за сутки до первого урока; если запись срочная, даём 12 часов, но не позже чем за 2 часа до урока
+      const due = new Date(Math.max(first.getTime() - cfg.rest_hours_before * 3600_000, Math.min(first.getTime() - 2 * 3600_000, Date.now() + 12 * 3600_000)));
       await db.from("lessons").update({ status: "scheduled", hold_expires_at: null }).eq("subscription_id", sub.id).eq("status", "hold");
       let restPay: any = null;
       if (rest > 0) { restPay = await H.createPayment(sub.student_id, "subscription", rest, sub.id); await db.from("payments").update({ part: "rest" }).eq("id", restPay.id); }
@@ -162,8 +163,8 @@ export async function bookingCron(s: Record<string, any>, now: Date) {
     const expired = sub.booking === "prepay_wait" && sub.contest_deadline && new Date(sub.contest_deadline).getTime() < now.getTime();
     const tooLate = first - now.getTime() < cfg.free_release_hours * 3600_000;
     if (expired || tooLate) {
-      await closeSub(sub, expired ? "Предоплата не внесена в срок" : "До первого урока меньше суток, предоплата не внесена");
-      await notifyUser(sub.student_id, `⌛ Бронь снята: ${expired ? `предоплата не внесена в течение ${cfg.contest_hours} ч` : "до первого урока меньше суток, а предоплаты нет"}. Выберите время заново в приложении.`);
+      await closeSub(sub, expired ? "Предоплата не внесена в срок" : "До первого урока осталось мало времени, предоплата не внесена");
+      await notifyUser(sub.student_id, `⌛ Бронь снята: ${expired ? `предоплата не внесена в течение ${cfg.contest_hours} ч` : "до первого урока осталось меньше ${cfg.free_release_hours} ч, а предоплаты нет"}. Выберите время заново в приложении.`);
       out.booking_released++; freed = true;
     } else if (sub.booking === "prepay_wait" && sub.contest_deadline && !sub.contest_reminded && new Date(sub.contest_deadline).getTime() - now.getTime() < 3 * 3600_000) {
       await notifyUser(sub.student_id, `⏰ Осталось меньше 3 часов: закрепите бронь предоплатой ${money(sub.prepay_amount ?? 0)} или откажитесь, иначе она снимется (до ${fmtDateTime(sub.contest_deadline)}).`);

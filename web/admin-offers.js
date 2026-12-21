@@ -56,7 +56,8 @@ function offerLinkSheet({ code, link, dm, username, title, pr }) {
 // ---------- конструктор предложения ----------
 async function offerBuilder(pre = {}) {
   sheet(`<p class="muted">Загрузка…</p>`);
-  const [teachers0, setups, extras] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("rental_extras_list").catch(() => [])]);
+  const [teachers0, setups, extras, cfg] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("rental_extras_list").catch(() => []), api("settings_get")]);
+  const base = baseTerms(cfg);
   const teachers = teachers0.filter((t) => t.active);
   const d = pre.draft || null, P = (d && d.params) || {};
   let student = pre.student || (d && d.student_username ? { id: null, username: d.student_username } : null);
@@ -64,6 +65,7 @@ async function offerBuilder(pre = {}) {
   const kind0 = pre.kind || (d && d.kind) || "subscription";
   const hrOpt = [1, 1.5, 2, 3].map((h) => `<option value="${h}" ${Number(P.hours ?? S.settings.schedule.lesson_minutes / 60) === h ? "selected" : ""}>${hrsTxt(h)}</option>`).join("");
   const pol = S.settings.policy || {};
+  const hasRule = ["fee", "studio", "teacher_pct", "rental_price", "price"].some((k) => P[k] != null);
   sheet(`<h2>${d ? "Изменить предложение" : "Новая запись"}</h2>
     <p class="small muted"><b>Записать</b> — урок сразу попадает в расписание, резидент получает уведомление. <b>Отправить предложение</b> — резидент получает смету со ссылкой и оплачивает сам, время держится ${Math.round(((S.settings.proposal || {}).hold_minutes || 120) / 60 * 10) / 10} ч.</p>
     <label>Кому</label><div id="stu"></div>
@@ -80,6 +82,16 @@ async function offerBuilder(pre = {}) {
     <div id="xfBox"><label>Переносов (0 — нельзя)</label><input id="xm" type="number" min="0" max="10" value="${P.xfer_max ?? pol.indiv_xfer_max ?? 1}">
       <label>Штраф за перенос, %</label><input id="xp" type="number" min="0" max="100" value="${P.xfer_pct ?? pol.indiv_xfer_pct ?? 0}">
       <label>Новая дата не позже чем через, дн.</label><input id="xd" type="number" min="0" max="90" value="${P.xfer_days ?? pol.indiv_xfer_days ?? 14}"></div>
+    <details id="rule" style="border:1px solid var(--line,#333);border-radius:12px;padding:10px 12px;margin:10px 0" ${hasRule ? "open" : ""}><summary><b>Разовое правило</b> <span class="small muted">— свои условия только для этой записи</span></summary>
+      <div id="rIndiv"><p class="small muted">Стоимость урока = аренда студии + гонорар преподавателя.</p>
+        <label>Аренда студии, ₸</label><input id="ruStudio" type="number" min="0" value="${P.studio ?? ""}">
+        <label>Гонорар преподавателя, ₸</label><input id="ruFee" type="number" min="0" value="${P.fee ?? ""}">
+        <p class="small" id="ruSum"></p></div>
+      <div id="rRent"><label>Стоимость аренды, ₸</label><input id="ruRent" type="number" min="0" value="${P.rental_price ?? ""}"><p class="small muted">Доп. оборудование добавится сверху.</p></div>
+      <div id="rSub"><label>Стоимость абонемента, ₸</label><input id="ruPrice" type="number" min="0" value="${P.price ?? ""}">
+        <label>Процент преподавателя, %</label><input id="ruPct" type="number" min="0" max="100" value="${P.teacher_pct ?? ""}">
+        <p class="small muted">Преподаватель, день и время выбраны выше.</p></div>
+      <p class="small muted">Пустое поле — как обычно (серым показано, сколько получится).</p></details>
     <label>Своя итоговая сумма, ₸ (пусто — по прайсу)</label><input id="amt" type="number" min="0" placeholder="по прайсу" value="">
     <label>Сообщение резиденту (необязательно)</label><textarea id="note" maxlength="500" placeholder="Например: подобрали время под ваши пожелания">${esc((d && d.note) || "")}</textarea>
     <div class="row wrap" style="margin-top:14px"><button class="btn primary" id="enr" disabled>Записать</button><button class="btn" id="go" disabled>Отправить предложение</button></div>`, (el) => {
@@ -109,13 +121,27 @@ async function offerBuilder(pre = {}) {
       }, 300); };
     };
     drawStu();
+    const opt = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v != null));
     const setGo = (on) => { q(el, "#go").disabled = !on; q(el, "#enr").disabled = !on; };
+    // серым показываем, сколько получится без правила (по условиям преподавателя и прайсу)
+    const ruleHints = () => {
+      const tt = teachers.find((x) => x.user_id === val(el, "#t")) || {}, studio = S.settings.prices.lesson_studio ?? 20000, fee = tt.private_fee ?? base.fee, n = Number(val(el, "#n")) || 0;
+      q(el, "#ruStudio").placeholder = studio; q(el, "#ruFee").placeholder = fee;
+      q(el, "#ruRent").placeholder = rentSum(n); q(el, "#ruPrice").placeholder = tt.sub_price ?? base.sub; q(el, "#ruPct").placeholder = tt.pay_pct ?? base.pct;
+      const sum = (Number(val(el, "#ruStudio")) || (val(el, "#ruStudio") === "0" ? 0 : studio)) + (Number(val(el, "#ruFee")) || (val(el, "#ruFee") === "0" ? 0 : fee));
+      q(el, "#ruSum").innerHTML = `Стоимость урока: <b>${money(sum)}</b>`;
+    };
+    ["#ruStudio", "#ruFee", "#ruRent", "#ruPrice", "#ruPct", "#t", "#n"].forEach((s) => q(el, s).addEventListener("input", ruleHints));
+    q(el, "#t").addEventListener("change", ruleHints);
     const sync = () => {
       const k = val(el, "#kind"), isR = k === "rental";
       q(el, "#tBox").style.display = isR ? "none" : ""; q(el, "#suBox").style.display = isR ? "" : "none";
       q(el, "#pairBox").style.display = k === "subscription" ? "" : "none"; q(el, "#wlBox").style.display = k === "subscription" ? "" : "none"; q(el, "#hrBox").style.display = k === "indiv" ? "" : "none";
       q(el, "#nBox").style.display = isR ? "" : "none"; q(el, "#exBox").style.display = isR ? "" : "none"; q(el, "#xfBox").style.display = k === "indiv" ? "" : "none";
       q(el, "#dl").textContent = k === "subscription" ? "Начать с" : "Дата";
+      q(el, "#rule").style.display = k === "trial" ? "none" : "";
+      q(el, "#rIndiv").style.display = k === "indiv" ? "" : "none"; q(el, "#rRent").style.display = isR ? "" : "none"; q(el, "#rSub").style.display = k === "subscription" ? "" : "none";
+      ruleHints();
       hour = null; q(el, "#slots").innerHTML = ""; setGo(false);
       q(el, "#enr").style.display = d ? "none" : "";
     };
@@ -144,10 +170,10 @@ async function offerBuilder(pre = {}) {
     q(el, "#go").onclick = async () => {
       if (!student) return toast("Выберите резидента или введите его @ник", true);
       const k = val(el, "#kind"), date = val(el, "#date");
-      const params = k === "rental" ? { date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex) }
-        : k === "subscription" ? { teacher_id: val(el, "#t"), day_pair: val(el, "#pair"), start_date: date, start_hour: hour }
+      const params = k === "rental" ? { date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex), ...opt({ rental_price: val(el, "#ruRent") }) }
+        : k === "subscription" ? { teacher_id: val(el, "#t"), day_pair: val(el, "#pair"), start_date: date, start_hour: hour, ...opt({ price: val(el, "#ruPrice"), teacher_pct: val(el, "#ruPct") }) }
         : k === "trial" ? { teacher_id: val(el, "#t"), date, start_hour: hour }
-        : { teacher_id: val(el, "#t"), date, start_hour: hour, hours: Number(val(el, "#hrs")), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") };
+        : { teacher_id: val(el, "#t"), date, start_hour: hour, hours: Number(val(el, "#hrs")), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd"), ...opt({ fee: val(el, "#ruFee"), studio: val(el, "#ruStudio") }) };
       const body = { id: d ? d.id : undefined, kind: k, params, amount: val(el, "#amt"), note: val(el, "#note"), lead_id: pre.lead_id || (d && d.lead_id) || undefined };
       if (student.id) body.student_id = student.id; else body.username = student.username;
       const pr = await run(() => api("proposal_create", body));
@@ -158,10 +184,10 @@ async function offerBuilder(pre = {}) {
       if (!student.id) return toast("Записать можно только того, кто уже открывал бота или заведён карточкой. Отправьте ему предложение", true);
       const k = val(el, "#kind"), date = val(el, "#date");
       const base = { student_id: student.id, teacher_id: val(el, "#t"), start_hour: hour, amount: val(el, "#amt"), lead_id: pre.lead_id };
-      if (k === "rental") await run(() => api("rental_create", { student_id: student.id, lead_id: pre.lead_id, date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), amount: val(el, "#amt"), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex) }), "Студия забронирована, резиденту отправлено уведомление");
+      if (k === "rental") await run(() => api("rental_create", { student_id: student.id, lead_id: pre.lead_id, date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), amount: val(el, "#amt"), ...opt({ rental_price: val(el, "#ruRent") }), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex) }), "Студия забронирована, резиденту отправлено уведомление");
       else if (k === "indiv")
-        await run(() => api("weekend_lesson_create", { ...base, date, hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd") }), "Записано");
-      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date, waitlist: k === "subscription" && q(el, "#wl").checked }), "Записано, резиденту отправлено уведомление");
+        await run(() => api("weekend_lesson_create", { ...base, date, hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd"), ...opt({ fee: val(el, "#ruFee"), studio: val(el, "#ruStudio") }) }), "Записано");
+      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date, waitlist: k === "subscription" && q(el, "#wl").checked, ...(k === "subscription" ? opt({ teacher_pct: val(el, "#ruPct") }) : {}), ...(k === "subscription" && val(el, "#amt") === "" ? opt({ amount: val(el, "#ruPrice") }) : {}) }), "Записано, резиденту отправлено уведомление");
       closeSheet(); renderAdmin();
     };
   });

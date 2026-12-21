@@ -1,11 +1,12 @@
 // Предложения («офферы») от менеджера: админ собирает смету → ссылка/сообщение → резидент принимает и платит.
 // Время держится на срок ожидания (по умолчанию 2 ч), за 15 мин напоминаем и один раз можно продлить ещё на 2 ч.
 import { db, esc, fail, fmtDateTime, local, localToUtc, notifyUser, weekdayOf } from "./core.ts";
-import { privatePrice, rentalPrice, subPrice, tierPct } from "./pricing.ts";
+import { lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, tierPct } from "./pricing.ts";
 
 const HOUR = 3600_000, NIL = "00000000-0000-0000-0000-000000000000";
 const KINDS = ["trial", "subscription", "indiv", "rental"];
 export const proposalCfg = (s: any) => ({ hold_minutes: 120, extend_minutes: 120, remind_before_minutes: 15, ...(s?.proposal ?? {}) });
+const rule = (v: unknown, what: string, max = 10_000_000): number | null => { try { return ruleNum(v, max, what); } catch (e) { return fail((e as Error).message); } };
 const money = (n: number) => Number(n).toLocaleString("ru-RU") + " ₸";
 const uname = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "Резидент");
 const overlap = (a1: number, a2: number, b1: number, b2: number) => a1 < b2 && b1 < a2;
@@ -59,10 +60,10 @@ export function makeProposals(H: any) {
       setup_id = su.id;
       const ids: string[] = Array.isArray(pr.extras) ? pr.extras : [];
       const { data: ex } = ids.length ? await db.from("rental_extras").select("*").in("id", ids).eq("active", true) : { data: [] };
-      const tp = tierPct(s, n);
-      lines.push({ t: `Студия «${su.name}», ${n} ч × ${money(s.prices.rental_hour)}${tp ? `, скидка ${tp}%` : ""}`, a: rentalPrice(s, n) });
+      const tp = tierPct(s, n), rp = rule(pr.rental_price, "стоимость аренды");
+      lines.push(rp !== null ? { t: `Студия «${su.name}», ${n} ч`, a: rp } : { t: `Студия «${su.name}», ${n} ч × ${money(s.prices.rental_hour)}${tp ? `, скидка ${tp}%` : ""}`, a: rentalPrice(s, n) });
       for (const x of ex ?? []) lines.push({ t: x.name + (x.price_type === "per_hour" ? `, ${n} ч` : ""), a: x.price_type === "per_hour" ? x.price * n : x.price });
-      params = { date, start_hour: h, hours: n, setup_id: su.id, extras: (ex ?? []).map((x: any) => x.id) };
+      params = { date, start_hour: h, hours: n, setup_id: su.id, extras: (ex ?? []).map((x: any) => x.id), ...(rp !== null ? { rental_price: rp } : {}) };
     } else {
       const { data: t } = await db.from("teachers").select("user_id,setup_id,display_name,sub_price,private_fee").eq("user_id", pr.teacher_id || NIL).maybeSingle();
       if (!t) return fail("Выберите преподавателя");
@@ -71,8 +72,10 @@ export function makeProposals(H: any) {
       if (kind === "subscription") {
         const dates = pairDates(String(pr.day_pair), String(pr.start_date), 8);
         for (const d of dates) { const st = localToUtc(d, h); slots.push({ starts_at: st.toISOString(), ends_at: new Date(+st + sc.lesson_minutes * 60_000).toISOString() }); }
-        lines.push({ t: `Абонемент: ${dates.length} уроков, старт ${fmtDateTime(slots[0].starts_at)}, срок ${sc.subscription_days} дн.`, a: subPrice(s, t) });
-        params = { teacher_id, day_pair: pr.day_pair, start_date: pr.start_date, start_hour: h };
+        lines.push({ t: `Абонемент: ${dates.length} уроков, старт ${fmtDateTime(slots[0].starts_at)}, срок ${sc.subscription_days} дн.`, a: rule(pr.price, "стоимость абонемента") ?? subPrice(s, t) });
+        const pct = rule(pr.teacher_pct, "процент преподавателя", 100);
+        const own = rule(pr.price, "стоимость абонемента");
+        params = { teacher_id, day_pair: pr.day_pair, start_date: pr.start_date, start_hour: h, ...(own !== null ? { price: own } : {}), ...(pct !== null ? { teacher_pct: pct } : {}) };
       } else if (kind === "trial") {
         const st = localToUtc(String(pr.date), h);
         slots.push({ starts_at: st.toISOString(), ends_at: new Date(+st + sc.lesson_minutes * 60_000).toISOString() });
@@ -85,8 +88,11 @@ export function makeProposals(H: any) {
         const pol = policyOf(s), num = (v: any, d: number, mn: number, mx: number) => v == null || v === "" || isNaN(Number(v)) ? d : Math.max(mn, Math.min(mx, Math.round(Number(v))));
         const st = localToUtc(date, h);
         slots.push({ starts_at: st.toISOString(), ends_at: new Date(+st + Math.round(hrs * HOUR)).toISOString() });
-        lines.push({ t: `Индивидуальный урок, ${String(hrs).replace(".", ",")} ч`, a: privatePrice(s, t) });
-        params = { teacher_id, date, start_hour: h, hours: hrs, xfer_max: num(pr.xfer_max, pol.indiv_xfer_max, 0, 10), xfer_pct: num(pr.xfer_pct, pol.indiv_xfer_pct, 0, 100), xfer_days: num(pr.xfer_days, pol.indiv_xfer_days, 0, 90) };
+        // разовое правило: аренда студии + гонорар преподавателя = стоимость урока (ученику показывается только итог)
+        const fee = rule(pr.fee, "гонорар преподавателя"), studio = rule(pr.studio, "аренда студии");
+        const ruled = fee !== null || studio !== null;
+        lines.push({ t: `Индивидуальный урок, ${String(hrs).replace(".", ",")} ч`, a: ruled ? (studio ?? lessonStudio(s)) + (fee ?? privateFee(s, t)) : privatePrice(s, t) });
+        params = { ...(ruled ? { fee: fee ?? privateFee(s, t), studio: studio ?? lessonStudio(s) } : {}), teacher_id, date, start_hour: h, hours: hrs, xfer_max: num(pr.xfer_max, pol.indiv_xfer_max, 0, 10), xfer_pct: num(pr.xfer_pct, pol.indiv_xfer_pct, 0, 100), xfer_days: num(pr.xfer_days, pol.indiv_xfer_days, 0, 90) };
       }
     }
     const sum = lines.reduce((a, x) => a + x.a, 0);
@@ -203,7 +209,7 @@ export function makeProposals(H: any) {
       const nm = await names(pr);
       let payment = null;
       if (pr.status === "accepted" && pr.result?.payment_id) payment = (await db.from("payments").select("*").eq("id", pr.result.payment_id).maybeSingle()).data;
-      return { id: pr.id, code: pr.code, kind: pr.kind, status: pr.status, amount: pr.amount, lines: pr.lines, note: pr.note, slots: pr.slots, params: pr.params, hold_until: pr.hold_until, extended: pr.extended, teacher: nm.teacher, setup: nm.setup, payment };
+      return { id: pr.id, code: pr.code, kind: pr.kind, status: pr.status, amount: pr.amount, lines: pr.lines, note: pr.note, slots: pr.slots, params: (({ fee: _f, studio: _s, teacher_pct: _p, rental_price: _r, ...rest }: any) => rest)(pr.params ?? {}), hold_until: pr.hold_until, extended: pr.extended, teacher: nm.teacher, setup: nm.setup, payment };
     },
     async proposal_extend({ user, s, p }) {
       const c = proposalCfg(s), code = String(p.code ?? "").trim().toUpperCase();
@@ -229,10 +235,10 @@ export function makeProposals(H: any) {
         const P = pr.params ?? {};
         let result: any;
         if (pr.kind === "trial" || pr.kind === "subscription") {
-          const r: any = await actions.subscription_create({ user: adminU, s, p: { student_id: user.id, teacher_id: pr.teacher_id, kind: pr.kind, day_pair: P.day_pair, start_date: P.start_date, date: P.date, start_hour: P.start_hour, amount: pr.amount } });
+          const r: any = await actions.subscription_create({ user: adminU, s, p: { student_id: user.id, teacher_id: pr.teacher_id, kind: pr.kind, day_pair: P.day_pair, start_date: P.start_date, date: P.date, start_hour: P.start_hour, amount: pr.amount, teacher_pct: P.teacher_pct } });
           result = { payment_id: r.payment?.id ?? null, ref: r.subscription?.id };
         } else if (pr.kind === "indiv") {
-          const r: any = await actions.weekend_lesson_create({ user: adminU, s, p: { student_id: user.id, teacher_id: pr.teacher_id, date: P.date, start_hour: P.start_hour, hours: P.hours, amount: pr.amount, xfer_max: P.xfer_max, xfer_pct: P.xfer_pct, xfer_days: P.xfer_days } });
+          const r: any = await actions.weekend_lesson_create({ user: adminU, s, p: { student_id: user.id, teacher_id: pr.teacher_id, date: P.date, start_hour: P.start_hour, hours: P.hours, amount: pr.amount, fee: P.fee, xfer_max: P.xfer_max, xfer_pct: P.xfer_pct, xfer_days: P.xfer_days } });
           result = { payment_id: r.payment?.id ?? null, ref: r.lesson?.id };
         } else {
           const r: any = await actions.rental_create({ user, s, p: { date: P.date, start_hour: P.start_hour, hours: P.hours, setup_id: P.setup_id, extras: P.extras } });

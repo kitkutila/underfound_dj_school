@@ -108,8 +108,8 @@ async function aTeam(box, sid) {
 }
 const rolesChips = (u) => (u.roles || []).map((r) => `<span class="chip ${r === "owner" ? "acc" : ""}">${ROLE_NAME[r] || r}</span>`).join(" ");
 // Базовые условия преподавателей (из Настроек) — подставляются, пока у преподавателя не задано своё
-const baseTerms = (cfg) => ({ sub: cfg.prices.subscription, studio: cfg.prices.lesson_studio ?? 20000, pct: (cfg.payroll || {}).teacher_pct ?? 50, fee: (cfg.payroll || {}).private_fee ?? 20000, disc: (cfg.payroll || {}).rent_discount_pct ?? 50 });
-const termsLine = (x, base) => [x.display_name && "имя: " + esc(x.display_name), x.phone && esc(x.phone), x.instagram && esc(x.instagram), `абонемент ${money(x.sub_price ?? base.sub)}`, `${x.pay_pct ?? base.pct}%`, `частный: гонорар ${money(x.private_fee ?? base.fee)}`, `скидка на аренду ${x.rent_discount_pct ?? base.disc}%`].filter(Boolean).join(" · ");
+const baseTerms = (cfg) => ({ sub: cfg.prices.subscription, studio: cfg.prices.lesson_studio ?? 20000, pct: (cfg.payroll || {}).teacher_pct ?? 50, fee: (cfg.payroll || {}).private_fee ?? 20000 });
+const termsLine = (x, base) => [x.display_name && "имя: " + esc(x.display_name), x.phone && esc(x.phone), x.instagram && esc(x.instagram), `абонемент ${money(x.sub_price ?? base.sub)}`, `${x.pay_pct ?? base.pct}%`, `частный: гонорар ${money(x.private_fee ?? base.fee)}`].filter(Boolean).join(" · ");
 async function teamTeachers(box) {
   const [list, setups, reqs, cat, cfg] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list"), api("indiv_catalog", { all: true }).catch(() => ({ topics: [] })), api("settings_get")]);
   const base = baseTerms(cfg);
@@ -132,7 +132,6 @@ async function teamTeachers(box) {
       <label>Цена абонемента (8 уроков), ₸</label><input data-f="sub_price" type="number" min="0" value="${t.sub_price ?? ""}" placeholder="${base.sub}">
       <label>Процент преподавателя от абонемента, %</label><input data-f="pay_pct" type="number" min="0" max="100" value="${t.pay_pct ?? ""}" placeholder="${base.pct}">
       <label>Гонорар за 1 частный урок, ₸</label><input data-f="private_fee" type="number" min="0" value="${t.private_fee ?? ""}" placeholder="${base.fee}">
-      <label>Скидка на аренду студии для себя (Пт–Вс), %</label><input data-f="rent_discount_pct" type="number" min="0" max="100" value="${t.rent_discount_pct ?? ""}" placeholder="${base.disc}">
       <p class="small muted">Частный урок для ученика = гонорар преподавателя + студия (${money(base.studio)}): сейчас ${money((t.private_fee ?? base.fee) + base.studio)}. За пробный урок вся оплата ученика уходит преподавателю, доплата за перенос остаётся школе.</p>
       <label>Темы индивов</label>${(cat.topics || []).map((tp) => `<label class="check"><input type="checkbox" data-tp="${tp.id}" ${(t.topic_ids || []).includes(tp.id) ? "checked" : ""}> <span>${esc(tp.name)}</span></label>`).join("") || `<p class="small muted">Темы добавляются в Настройках.</p>`}
       <p class="small muted">Заявки на индивы приходят только по отмеченным темам и только в окна преподавателя в Пт–Вс (их он задаёт в своём кабинете). «Индивов» — сколько он провёл или получил за 30 дней: по нему распределяем новые заявки поровну.</p>
@@ -166,7 +165,6 @@ async function addTeacherSheet() {
     <label>Цена абонемента (8 уроков), ₸</label><input id="sp" type="number" min="0" placeholder="${base.sub}">
     <label>Процент преподавателя от абонемента, %</label><input id="pp" type="number" min="0" max="100" placeholder="${base.pct}">
     <label>Гонорар за 1 частный урок, ₸</label><input id="pf" type="number" min="0" placeholder="${base.fee}">
-    <label>Скидка на аренду студии для себя (Пт–Вс), %</label><input id="rd" type="number" min="0" max="100" placeholder="${base.disc}">
     <p class="small muted">Частный урок для ученика = гонорар + студия (${money(base.studio)}), по умолчанию ${money(base.fee + base.studio)}.</p>
     <label>Комментарий для фаундера (необязательно)</label><input id="nt" placeholder="Стиль, опыт, на каком сетапе">
     <button class="btn primary" id="go" disabled>Добавить</button>`, (el) => {
@@ -180,7 +178,7 @@ async function addTeacherSheet() {
       });
     }, 300); };
     q(el, "#go").onclick = async () => {
-      const r = await run(() => api("teacher_add", { user_id: picked.id, note: val(el, "#nt"), display_name: val(el, "#dn"), phone: val(el, "#ph"), instagram: val(el, "#ig"), sub_price: val(el, "#sp"), pay_pct: val(el, "#pp"), private_fee: val(el, "#pf"), rent_discount_pct: val(el, "#rd") }));
+      const r = await run(() => api("teacher_add", { user_id: picked.id, note: val(el, "#nt"), display_name: val(el, "#dn"), phone: val(el, "#ph"), instagram: val(el, "#ig"), sub_price: val(el, "#sp"), pay_pct: val(el, "#pp"), private_fee: val(el, "#pf") }));
       toast(r.status === "added" ? "Преподаватель добавлен" : "Отправлено фаундеру на согласование");
       closeSheet(); renderAdmin();
     };

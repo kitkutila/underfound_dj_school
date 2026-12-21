@@ -145,14 +145,14 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
   const fromIso = localToUtc(from, 0).toISOString(), toIso = localToUtc(addDays(to, 1), 0).toISOString();
   const { data: teachers } = await db.from("teachers").select("user_id,display_name,pay_pct,private_fee,active");
   const lessons = await fetchAll((a, b) => {
-    let q = db.from("lessons").select("id,teacher_id,subscription_id,starts_at, student:users!lessons_student_id_fkey(first_name,last_name,username)")
+    let q = db.from("lessons").select("id,teacher_id,subscription_id,starts_at,teacher_fee, student:users!lessons_student_id_fkey(first_name,last_name,username)")
       .in("status", ["done", "no_show"]).gte("starts_at", fromIso).lt("starts_at", toIso).order("starts_at").range(a, b);
     if (onlyTeacher) q = q.eq("teacher_id", onlyTeacher);
     return q;
   });
   const pr = s.prices ?? {};
   // абонементы и пробные
-  const subs = await inChunks("subscriptions", "id,kind,lessons_total,payment_id", "id", lessons.map((l) => l.subscription_id));
+  const subs = await inChunks("subscriptions", "id,kind,lessons_total,payment_id,teacher_pct", "id", lessons.map((l) => l.subscription_id));
   const subPays = await inChunks("payments", "id,amount,status", "id", subs.map((x) => x.payment_id));
   const payById = new Map(subPays.map((x) => [x.id, x]));
   const subBase = new Map<string, number>();
@@ -186,7 +186,9 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
     else base = indivBase.get(l.id) ?? (pr.weekend_lesson ?? 0);
     // пробный — вся оплата преподавателю; урок абонемента — процент от оплаты урока; частный урок — фиксированный гонорар.
     // Доплата за перенос в зарплату не входит: она целиком остаётся школе.
-    const pay = kind === "trial" ? Math.round(base) : kind === "course" ? Math.round(base * t.pay_pct / 100) : t.private_fee;
+    // разовые правила записи (lessons.teacher_fee, subscriptions.teacher_pct) важнее условий преподавателя
+    const own = l.subscription_id ? subs.find((x) => x.id === l.subscription_id) : null;
+    const pay = kind === "trial" ? Math.round(base) : kind === "course" ? Math.round(base * (own?.teacher_pct ?? t.pay_pct) / 100) : (l.teacher_fee ?? t.private_fee);
     t.lessons++; t.base += Math.round(base); t.payout += pay;
     t.items.push({ at: l.starts_at, student: nm(l.student), kind, base: Math.round(base), pay });
     const mk = monthKey(local(new Date(l.starts_at)).date);

@@ -12,7 +12,7 @@ import { publicActions, sessionUser } from "./auth.ts";
 import { indivCfg, makeIndiv } from "./indiv.ts";
 import { makeProposals } from "./proposals.ts";
 import { LEVELS, makeSelfSub, SETUP_KINDS } from "./selfsub.ts";
-import { payrollBase, privateFee, privatePrice, rentalPrice, rentDiscount, subPrice, teacherPct } from "./pricing.ts";
+import { lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, teacherPct } from "./pricing.ts";
 import { makeServe } from "./serve.ts";
 
 type U = { id: string; tg_id: number | null; roles: string[]; first_name: string | null; last_name: string | null; username: string | null; offer_version: number | null; phone: string | null };
@@ -233,11 +233,13 @@ function genCode() {
 function publicSettings(s: any) {
   return { school: s.school, schedule: s.schedule, prices: { ...s.prices, weekend_lesson: privatePrice(s) }, policy: policyOf(s), payment: s.payment, offer: s.offer, team: s.team ?? { teacher_approval: true }, bot: s.internal?.bot_username ?? null, indiv: { max_slots: indivCfg(s).max_slots, min_lead_hours: indivCfg(s).min_lead_hours, first_minutes: indivCfg(s).first_minutes, total_minutes: indivCfg(s).total_minutes }, proposal: { hold_minutes: (s.proposal?.hold_minutes ?? 120), extend_minutes: (s.proposal?.extend_minutes ?? 120) } };
 }
+/** Число из разового правила: пусто → null, неверное → понятная ошибка */
+const rule = (v: unknown, max: number, what: string) => { try { return ruleNum(v, max, what); } catch (e) { return fail((e as Error).message); } };
 /** Контакты и индивидуальные условия преподавателя; пустое значение — «как в базовых условиях» */
 function termsPatch(p: any): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of ["display_name", "phone", "instagram"]) if (p?.[k] !== undefined) out[k] = String(p[k] ?? "").trim().slice(0, 120) || null;
-  const lim: Record<string, number> = { sub_price: 10_000_000, pay_pct: 100, private_fee: 10_000_000, rent_discount_pct: 100 };
+  const lim: Record<string, number> = { sub_price: 10_000_000, pay_pct: 100, private_fee: 10_000_000 };
   for (const [k, mx] of Object.entries(lim)) {
     if (p?.[k] === undefined) continue;
     if (p[k] === "" || p[k] === null) { out[k] = null; continue; }
@@ -356,7 +358,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
 
   // ===== Аренда =====
-  async rental_slots({ user, s, p }) {
+  async rental_slots({ s, p }) {
     const date: string = p.date;
     if (!s.schedule.rental_days.includes(weekdayOf(date))) fail("В этот день аренды нет");
     const from = localToUtc(date, 0).toISOString(), to = localToUtc(addDays(date, 1), 0).toISOString();
@@ -370,8 +372,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
         || busy.lessons.some((l: any) => l.setup_id === sid && overlap(a1, a2, new Date(l.starts_at).getTime(), new Date(l.starts_at).getTime() + lessonBlockMs(s, l)));
       hours.push({ hour: h, free: !taken && a1 > Date.now() });
     }
-    const { data: myT } = await db.from("teachers").select("rent_discount_pct").eq("user_id", user.id).maybeSingle();
-    return { date, hours, rental_hour: s.prices.rental_hour, my_discount_pct: myT ? rentDiscount(s, myT) : 0, min_hours: s.schedule.min_rental_hours, buffer_min: Math.round(rentalBufMs(s.schedule) / 60_000) };
+    return { date, hours, rental_hour: s.prices.rental_hour, min_hours: s.schedule.min_rental_hours, buffer_min: Math.round(rentalBufMs(s.schedule) / 60_000) };
   },
   async rental_create({ user: caller, s, p }) {
     // Администратор может забронировать студию за резидента (student_id); резидент — только за себя
@@ -398,8 +399,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const extraIds: string[] = Array.isArray(p.extras) ? p.extras : [];
     const { data: exRows } = extraIds.length ? await db.from("rental_extras").select("*").in("id", extraIds).eq("active", true) : { data: [] };
     const extras = (exRows ?? []).map((x: any) => ({ id: x.id, name: x.name, price: x.price_type === "per_hour" ? x.price * n : x.price, price_type: x.price_type }));
-    const { data: renterT } = await db.from("teachers").select("rent_discount_pct").eq("user_id", user.id).maybeSingle();
-    const listed = rentalPrice(s, n, renterT ? rentDiscount(s, renterT) : 0) + extras.reduce((sum: number, x: any) => sum + x.price, 0);
+    // разовое правило администратора: своя стоимость аренды (доп. оборудование добавляется сверху)
+    const rentRule = forOther ? rule(p.rental_price, 10_000_000, "стоимость аренды") : null;
+    const listed = (rentRule ?? rentalPrice(s, n)) + extras.reduce((sum: number, x: any) => sum + x.price, 0);
     const amount = forOther && p.amount != null && p.amount !== "" ? Math.max(0, Math.round(Number(p.amount)) || 0) : listed;
     // «Дополнительно»: позиции, о которых админ ответит «есть / нет»
     const wishes: string[] = (Array.isArray(p.wishes) ? p.wishes : []).map((x: any) => String(x ?? "").trim().slice(0, 200)).filter(Boolean).slice(0, 10);
@@ -752,7 +754,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       const ins = await db.from("lessons").insert({
         student_id: l.student_id, teacher_id: l.teacher_id, setup_id: l.setup_id, starts_at: st.toISOString(), ends_at: new Date(st.getTime() + dur).toISOString(),
         status: "hold", moved_from: l.id, hold_expires_at: new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString(),
-        xfer_max: l.xfer_max, xfer_pct: l.xfer_pct, xfer_days: l.xfer_days, xfer_used: l.xfer_used + 1, orig_starts_at: orig,
+        xfer_max: l.xfer_max, xfer_pct: l.xfer_pct, xfer_days: l.xfer_days, xfer_used: l.xfer_used + 1, orig_starts_at: orig, teacher_fee: l.teacher_fee,
       }).select("*").single();
       nl = ins.data;
       await db.from("lessons").update({ status: "moved" }).eq("id", l.id);
@@ -917,7 +919,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     for (const k of ["display_name", "bio", "style", "mix_links", "active"]) if (p[k] !== undefined) patch[k] = p[k] === "" ? null : p[k];
     if (Array.isArray(p.levels)) patch.levels = p.levels.filter((k: string) => k in LEVELS);
     // контакты и условия: меняют администратор и фаундер; пустое значение возвращает базовое условие
-    Object.assign(patch, termsPatch(Object.fromEntries(["phone", "instagram", "sub_price", "pay_pct", "private_fee", "rent_discount_pct"].filter((k) => p[k] !== undefined).map((k) => [k, p[k]]))));
+    Object.assign(patch, termsPatch(Object.fromEntries(["phone", "instagram", "sub_price", "pay_pct", "private_fee"].filter((k) => p[k] !== undefined).map((k) => [k, p[k]]))));
     await db.from("teachers").upsert(patch); return { ok: true };
   },
   async setups_list({ user }) {
@@ -970,7 +972,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const amount = p.amount != null && p.amount !== "" ? Number(p.amount) : kind === "subscription" ? subPrice(s, t) : price(s, kind);
     const { data: sub, error } = await db.from("subscriptions").insert({
       student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, kind, day_pair: kind === "trial" ? null : p.day_pair,
-      start_hour: h, lessons_total: dates.length, starts_on: dates[0], created_by: user.id, waitlist: kind === "subscription" && !!p.waitlist,
+      start_hour: h, lessons_total: dates.length, starts_on: dates[0], created_by: user.id, waitlist: kind === "subscription" && !!p.waitlist, teacher_pct: kind === "subscription" ? rule(p.teacher_pct, 100, "процент преподавателя") : null,
     }).select("*").single();
     if (error) throw error;
     await db.from("lessons").insert(dates.map((d) => {
@@ -1008,8 +1010,8 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const en = new Date(st.getTime() + Math.round(hours * 3600_000));
     const busy = await busyIn(localToUtc(p.date, 0).toISOString(), localToUtc(addDays(p.date, 1), 0).toISOString());
     if (!lessonFree(s, busy, t.user_id, t.setup_id, st, undefined, lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: en.toISOString() }))) fail("Слот занят");
-    const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: en.toISOString(), xfer_max, xfer_pct, xfer_days }).select("*").single();
-    const amount = p.amount != null && p.amount !== "" ? Math.max(0, Number(p.amount)) : privatePrice(s, t);
+    const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: en.toISOString(), xfer_max, xfer_pct, xfer_days, teacher_fee: rule(p.fee, 10_000_000, "гонорар преподавателя") }).select("*").single();
+    const amount = p.amount != null && p.amount !== "" ? Math.max(0, Number(p.amount)) : (p.fee != null && p.fee !== "") || (p.studio != null && p.studio !== "") ? (rule(p.studio, 10_000_000, "аренда студии") ?? lessonStudio(s)) + (rule(p.fee, 10_000_000, "гонорар преподавателя") ?? privateFee(s, t)) : privatePrice(s, t);
     const pay = amount > 0 ? await createPayment(p.student_id, "weekend_lesson", amount, l.id) : null;
     const terms = xfer_max > 0 ? `\nПеренос: до ${xfer_max} раз, штраф ${xfer_pct}%, новая дата — не позже чем через ${xfer_days} дн.` : "\nПеренос не предусмотрен.";
     if (p.lead_id) await db.from("leads").update({ status: "converted" }).eq("id", p.lead_id);
@@ -1291,7 +1293,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (p.key === "payroll") {
       // базовые условия преподавателей (у конкретного преподавателя можно задать свои); гостям не показываются
       const n = (v: any, d: number, mx: number) => { const x = Number(v); return v === "" || v == null || isNaN(x) ? d : Math.max(0, Math.min(mx, Math.round(x))); };
-      value = { teacher_pct: n(value?.teacher_pct, 50, 100), private_fee: n(value?.private_fee, 20000, 10_000_000), rent_discount_pct: n(value?.rent_discount_pct, 50, 100) };
+      value = { teacher_pct: n(value?.teacher_pct, 50, 100), private_fee: n(value?.private_fee, 20000, 10_000_000) };
     }
     if (p.key === "indiv" || p.key === "proposal") {
       const n = (v: any, d: number, mn: number, mx: number) => { const x = Number(v); return isNaN(x) || v === "" || v == null ? d : Math.max(mn, Math.min(mx, Math.round(x))); };

@@ -206,7 +206,6 @@ async function aSettings(box) {
       <p class="small muted">Подставляются каждому новому преподавателю; в его анкете любое условие можно изменить. Цена абонемента — в блоке «Цены» выше.</p>
       <label>Процент преподавателя от абонемента, %</label><input type="number" data-k="teacher_pct" value="${(st.payroll || {}).teacher_pct ?? 50}">
       <label>Гонорар за 1 частный урок, ₸</label><input type="number" data-k="private_fee" value="${(st.payroll || {}).private_fee ?? 20000}">
-      <label>Скидка преподавателя на аренду студии для себя (Пт–Вс), %</label><input type="number" data-k="rent_discount_pct" value="${(st.payroll || {}).rent_discount_pct ?? 50}">
       <p class="small muted">За пробный урок вся оплата ученика уходит преподавателю. Доплата за перенос целиком остаётся школе.</p>
       <button class="btn primary" data-save="payroll">Сохранить</button></div>
     <div class="card" id="prp"><h3>Предложения менеджера</h3>

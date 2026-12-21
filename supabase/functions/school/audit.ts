@@ -87,6 +87,10 @@ const AUDIT: Record<string, Rule> = {
   refund_confirm: { cat: "money", label: "Возврат подтверждён" },
   expense_upsert: { cat: "money", label: ({ p }) => (p.id ? "Изменён расход" : "Добавлен расход") },
   expense_delete: { cat: "money", label: "Расход удалён" },
+  expense_reimburse: { cat: "money", label: "Возвращены деньги за трату из личных" },
+  advance_add: { cat: "money", label: "Аванс преподавателю" },
+  advance_delete: { cat: "money", label: "Аванс удалён" },
+  payout_do: { cat: "money", label: "Выплата преподавателю" },
   // Настройки
   settings_set: { cat: "cfg", label: ({ p }) => `Изменены настройки: ${p.key}` },
   setup_upsert: { cat: "cfg", label: "Изменён сетап" },
@@ -122,7 +126,7 @@ export async function auditAfter(action: string, user: any, p: Record<string, an
     if (rule.only && !rule.only(c)) return;
     const cat = typeof rule.cat === "function" ? await rule.cat(c) : rule.cat;
     const label = typeof rule.label === "function" ? rule.label(c) : rule.label;
-    const subject = action === "invite_accept" ? user?.id : p?.student_id ?? p?.user_id ?? r?.subscription?.student_id ?? r?.lesson?.student_id ?? r?.rental?.renter_id ?? r?.payment?.user_id ?? null;
+    const subject = action === "invite_accept" ? user?.id : p?.student_id ?? p?.user_id ?? p?.teacher_id ?? r?.subscription?.student_id ?? r?.lesson?.student_id ?? r?.rental?.renter_id ?? r?.payment?.user_id ?? null;
     const amount = r?.payment?.amount ?? r?.subscription?.amount ?? p?.amount ?? null;
     await auditWrite({
       category: cat, action, label, actor_id: user?.id ?? null, subject_id: subject ?? (cat === "staff" || cat === "cfg" ? null : user?.id ?? null),
@@ -175,12 +179,17 @@ export function makeAudit(H: { makeTeacher: (id: string, terms?: any) => Promise
 
     /** Создать приглашение: ссылку увидит только создатель, в базе лежит хеш */
     async invite_create({ user, s, p }: C) {
-      if (!isOwner(user)) fail("Приглашать сотрудников может только фаундер", 403);
+      if (!isStaff(user)) fail("Нет доступа", 403);
       const role = p.role === "teacher" ? "teacher" : "admin";
       const note = String(p.note ?? "").trim().slice(0, 80) || null;
       const code = newCode();
       const { error } = await db.from("invites").insert({ token_hash: await hashCode(code), role, note, created_by: user.id, expires_at: new Date(Date.now() + INVITE_DAYS * 86400_000).toISOString() });
       if (error) fail("Не удалось создать приглашение");
+      // приглашение администратора видит фаундер: ему приходит уведомление
+      if (!isOwner(user)) {
+        const { data: owners } = await db.from("users").select("id").contains("roles", ["owner"]);
+        for (const o of owners ?? []) await notifyUser(o.id, `🔗 ${uname(user)} создал(а) приглашение: <b>${role === "teacher" ? "преподаватель" : "администратор"}</b>${note ? " (" + note.replace(/[<>&]/g, "") + ")" : ""}. Отозвать можно в «Команда → Администраторы».`, false);
+      }
       const app: string | undefined = s.internal?.app_url, bot: string | undefined = s.internal?.bot_username;
       return {
         code, role, days: INVITE_DAYS,
@@ -189,8 +198,11 @@ export function makeAudit(H: { makeTeacher: (id: string, terms?: any) => Promise
       };
     },
     async invite_list({ user }: C) {
-      if (!isOwner(user)) fail("Нет доступа", 403);
-      const { data } = await db.from("invites").select("id,role,note,created_at,expires_at,used_at,revoked_at,used_by").order("created_at", { ascending: false }).limit(30);
+      if (!isStaff(user)) fail("Нет доступа", 403);
+      // фаундер видит все приглашения, администратор — только свои
+      let q = db.from("invites").select("id,role,note,created_at,expires_at,used_at,revoked_at,used_by,created_by").order("created_at", { ascending: false }).limit(30);
+      if (!isOwner(user)) q = q.eq("created_by", user.id);
+      const { data } = await q;
       const ids = (data ?? []).map((x: any) => x.used_by).filter(Boolean);
       const { data: us } = ids.length ? await db.from("users").select("id,first_name,last_name,username").in("id", ids) : { data: [] };
       const nm = new Map((us ?? []).map((u: any) => [u.id, uname(u)]));
@@ -201,8 +213,10 @@ export function makeAudit(H: { makeTeacher: (id: string, terms?: any) => Promise
       }));
     },
     async invite_revoke({ user, p }: C) {
-      if (!isOwner(user)) fail("Нет доступа", 403);
-      await db.from("invites").update({ revoked_at: new Date().toISOString() }).eq("id", p.id).is("used_at", null);
+      if (!isStaff(user)) fail("Нет доступа", 403);
+      let q = db.from("invites").update({ revoked_at: new Date().toISOString() }).eq("id", p.id).is("used_at", null);
+      if (!isOwner(user)) q = q.eq("created_by", user.id);
+      await q;
       return { ok: true };
     },
     /** Принять приглашение: открыть ссылку может любой вошедший человек, право действует один раз */
@@ -219,7 +233,11 @@ export function makeAudit(H: { makeTeacher: (id: string, terms?: any) => Promise
       const roles: string[] = [...new Set([...(user.roles ?? []), inv.role])];
       await db.from("users").update({ roles }).eq("id", user.id);
       if (inv.role === "teacher") await H.makeTeacher(user.id);
-      if (inv.created_by) await notifyUser(inv.created_by, `✅ ${uname(user)}${user.username ? " @" + user.username : ""} принял(а) приглашение: ${inv.role === "teacher" ? "преподаватель" : "администратор"}`, false);
+      const who = `${uname(user)}${user.username ? " @" + user.username : ""}`, rn = inv.role === "teacher" ? "преподаватель" : "администратор";
+      if (inv.created_by) await notifyUser(inv.created_by, `✅ ${who} принял(а) приглашение: ${rn}`, false);
+      // фаундер узнаёт о каждом новом сотруднике, даже если приглашал администратор
+      const { data: owners } = await db.from("users").select("id").contains("roles", ["owner"]);
+      for (const o of owners ?? []) if (o.id !== inv.created_by) await notifyUser(o.id, `✅ ${who} получил(а) роль «${rn}» по приглашению`, false);
       return { role: inv.role };
     },
   };

@@ -14,20 +14,71 @@ function bindMonthBar(box, key) {
 // ---------- ЗАТРАТЫ ----------
 async function aCosts(box, sid) {
   if (sid === "payroll") return costsPayroll(box);
+  if (sid === "adv") return costsAdvances(box);
   if (sid === "rent") return costsRent(box);
   return costsExpenses(box, sid);
 }
 const PAY_KIND = { course: "курс", trial: "пробный", indiv: "индив" };
+const FREQ_LBL = { monthly: "раз в месяц", twice: "2 раза в месяц" };
 async function costsPayroll(box) {
-  const d = await api("payroll_report", { month: (S.sub.cm ||= localDate().slice(0, 7)) });
+  const ym = (S.sub.cm ||= localDate().slice(0, 7));
+  const d = await api("payout_overview", { month: ym });
   const noPct = d.teachers.filter((t) => t.lessons > 0 && t.items.some((i) => !i.pay));
-  box.innerHTML = monthBar("cm") + `<div class="stat" style="margin-top:10px"><span class="muted small">К выплате преподавателям за месяц</span><b>${money(d.total)}</b></div>
-    <p class="small muted">Начисляется само: за урок абонемента — процент преподавателя (оплата ÷ 8), за пробный — вся оплата ученика, за частный урок — гонорар. Доплата за перенос в зарплату не входит. Условия задаются в анкете преподавателя.</p>
+  const net = (t, per) => { const take = Math.min(t.advances_left, per.accrued); return { take, rb: t.reimb.sum, pay: per.accrued - take + t.reimb.sum }; };
+  box.innerHTML = monthBar("cm") + `<div class="stat" style="margin-top:10px"><span class="muted small">Начислено преподавателям за месяц</span><b>${money(d.total)}</b></div>
+    <p class="small muted">Начисление — по проведённым урокам: за урок абонемента процент преподавателя (оплата ÷ 8), за пробный — вся оплата ученика, за частный урок — гонорар. Курсы и частные уроки копятся и выплачиваются вместе по графику преподавателя. Доплата за перенос в зарплату не входит.</p>
     ${noPct.length ? `<div class="card" style="border-color:#4d3a1a"><p>У ${noPct.map((t) => esc(t.name)).join(", ")} есть уроки без начисления: нулевое начисление (нет оплаты или процент 0).</p><button class="btn sm primary" id="toTeam">Задать в «Команда → Преподаватели»</button></div>` : ""}
-    ${d.teachers.map((t) => `<details class="card" data-k="pr-${t.user_id}" ${isOpen("pr-" + t.user_id) ? "open" : ""}><summary>${esc(t.name)} · ${t.pay_pct}% · частный ${money(t.private_fee)} · ${t.lessons} ур. · <b>${money(t.payout)}</b></summary>
-      ${t.items.map((i) => `<div class="list-item"><div class="row between"><span>${fdt(i.at)} · ${esc(i.student)}</span><b>${money(i.pay)}</b></div><p class="small muted">${PAY_KIND[i.kind] || i.kind}, база ${money(i.base)}</p></div>`).join("") || `<p class="small muted">Проведённых уроков нет.</p>`}</details>`).join("") || empty("Преподавателей пока нет.")}`;
+    ${d.teachers.map((t) => `<details class="card" data-k="pr-${t.user_id}" ${isOpen("pr-" + t.user_id) ? "open" : ""}><summary>${esc(t.name)} · ${FREQ_LBL[t.freq]} · ${t.lessons} ур. · <b>${money(t.total)}</b></summary>
+      ${t.periods.map((per) => { const n = net(t, per); return `<div class="list-item"><div class="row between"><span>${fdate(per.from)} – ${fdate(per.to)} · ${per.lessons} ур.</span><b>${money(per.accrued)}</b></div>
+        ${per.paid ? `<p class="small"><span class="chip ok">Выплачено ${money(per.paid.paid)}</span> <span class="muted">${fdate(String(per.paid.paid_at).slice(0, 10))}${per.paid.advances ? ` · аванс −${money(per.paid.advances)}` : ""}${per.paid.reimbursed ? ` · траты +${money(per.paid.reimbursed)}` : ""}</span></p>`
+          : !per.ended ? `<p class="small muted">Период ещё идёт — выплата после ${fdate(per.to)}.</p>`
+          : per.accrued > 0 || t.reimb.sum ? `<p class="small muted">${n.take ? `аванс −${money(n.take)} · ` : ""}${n.rb ? `траты из личных +${money(n.rb)} · ` : ""}к выплате <b>${money(n.pay)}</b></p><button class="btn sm primary" data-pay="${t.user_id}|${per.from}|${per.to}">Выплатить</button>` : `<p class="small muted">Начислений нет.</p>`}</div>`; }).join("")}
+      ${t.advances_left ? `<p class="small">Невычтенный аванс: <b>${money(t.advances_left)}</b> — вычтется из ближайшей выплаты.</p>` : ""}
+      ${t.reimb.sum ? `<p class="small">Заплатил(а) из личных: <b>${money(t.reimb.sum)}</b> — добавится к ближайшей выплате (${t.reimb.items.map((x) => esc(x.title || "расход")).join(", ")}).</p>` : ""}
+      <details class="card" data-k="pri-${t.user_id}" ${isOpen("pri-" + t.user_id) ? "open" : ""}><summary>Уроки месяца</summary>
+      ${t.items.map((i) => `<div class="list-item"><div class="row between"><span>${fdt(i.at)} · ${esc(i.student)}</span><b>${money(i.pay)}</b></div><p class="small muted">${PAY_KIND[i.kind] || i.kind}, база ${money(i.base)}</p></div>`).join("") || `<p class="small muted">Проведённых уроков нет.</p>`}</details></details>`).join("") || empty("Преподавателей нет.")}`;
   bindMonthBar(box, "cm"); bindOpen(box);
   const tt = q(box, "#toTeam"); if (tt) tt.onclick = () => adminGo("team", "teachers");
+  box.querySelectorAll("[data-pay]").forEach((b) => b.onclick = () => {
+    const [tid, from, to] = b.dataset.pay.split("|"), t = d.teachers.find((x) => x.user_id === tid), per = t.periods.find((x) => x.from === from), n = net(t, per);
+    sheet(`<h2>Выплата: ${esc(t.name)}</h2><p class="muted small">${fdate(from)} – ${fdate(to)}</p>
+      <div class="list-item row between"><span>Начислено по урокам</span><b>${money(per.accrued)}</b></div>
+      ${n.take ? `<div class="list-item row between"><span>Вычитается аванс</span><b>−${money(n.take)}</b></div>` : ""}
+      ${n.rb ? `<div class="list-item row between"><span>Траты из личных</span><b>+${money(n.rb)}</b></div>` : ""}
+      <div class="stat" style="margin-top:8px"><span class="muted small">К выплате</span><b>${money(n.pay)}</b></div>
+      <p class="small muted">Приложение только фиксирует выплату и уведомляет преподавателя — деньги переводите сами. Отменить отметку нельзя.</p>
+      <label>Заметка (необязательно)</label><input id="n"><button class="btn primary" id="go">Выплатил — записать</button>`, (el) => {
+      q(el, "#go").onclick = async () => { await run(() => api("payout_do", { teacher_id: tid, from, to, note: val(el, "#n") }), "Выплата записана"); closeSheet(); renderAdmin(); };
+    });
+  });
+}
+
+// авансы преподавателям: вводит администратор или фаундер
+async function costsAdvances(box) {
+  const d = await api("advance_list", {});
+  const open = d.teachers.filter((t) => t.left > 0);
+  box.innerHTML = `<p class="small muted">Если преподаватель просит оплатить заранее — запишите аванс. Он сам вычтется из ближайшей выплаты за уроки.</p>
+    <button class="btn primary" id="add">+ Записать аванс</button>
+    ${open.length ? `<div class="card"><b>Ещё не вычтено</b>${open.map((t) => `<div class="list-item row between"><span>${esc(t.name)}</span><b>${money(t.left)}</b></div>`).join("")}</div>` : ""}
+    <h3 style="margin-top:14px">История</h3>
+    ${d.rows.map((x) => `<div class="card"><div class="row between"><b>${esc(x.teacher)}</b><b>${money(x.amount)}</b></div>
+      <p class="small muted">${fdate(String(x.created_at).slice(0, 10))}${x.author ? " · внёс: " + esc(x.author) : ""}${x.comment ? " · " + esc(x.comment) : ""}</p>
+      <p class="small">${x.left_amount === 0 ? `<span class="chip ok">Вычтен из выплаты</span>` : x.left_amount === x.amount ? `<span class="chip">Ждёт вычета</span>` : `<span class="chip">Вычтено частично, осталось ${money(x.left_amount)}</span>`}</p>
+      ${isOwner() && x.left_amount === x.amount ? `<button class="btn sm danger" data-del="${x.id}">Удалить</button>` : ""}</div>`).join("") || empty("Авансов пока нет.")}`;
+  q(box, "#add").onclick = () => sheet(`<h2>Аванс преподавателю</h2>
+    <label>Кому</label><select id="tt">${d.teachers.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>
+    <label>Сумма, ₸</label><input id="am" type="number" min="1">
+    <label>Комментарий</label><input id="cm" placeholder="Например: просил к 10-му числу">
+    <button class="btn primary" id="go">Записать</button>`, (el) => {
+    q(el, "#go").onclick = async () => {
+      await run(() => api("advance_add", { teacher_id: val(el, "#tt"), amount: val(el, "#am"), comment: val(el, "#cm") }), "Аванс записан");
+      closeSheet(); renderAdmin();
+    };
+  });
+  box.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+    if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Точно удалить?"; return; }
+    await run(() => api("advance_delete", { id: b.dataset.del }), "Удалено"); renderAdmin();
+  });
 }
 
 // аренда помещения
@@ -68,44 +119,60 @@ const EXP = {
 const EQ_TAG = { equipment_rent: "для аренды", equipment_sale: "для продажи" };
 async function costsExpenses(box, sid) {
   const cfg = EXP[sid], ym = (S.sub.cm ||= localDate().slice(0, 7)), [from, to] = monthRange(ym);
-  const list = await api("expenses_list", { categories: cfg.cats, from, to });
+  const [list, payers] = await Promise.all([api("expenses_list", { categories: cfg.cats, from, to }), api("expense_payers")]);
   const total = list.reduce((s, x) => s + x.amount, 0);
   const missing = sid === "util" && !list.length && ym <= localDate().slice(0, 7);
+  const owner = isOwner();
   box.innerHTML = monthBar("cm") + `<div class="stat" style="margin-top:10px"><span class="muted small">${cfg.title} за месяц</span><b>${money(total)}</b></div>
-    <p class="small muted">${cfg.hint}</p>
+    <p class="small muted">${cfg.hint} Запись хранит, кто её внёс; чек прикладывайте, если он есть. Подписки и хостинг вносите в день списания.</p>
     ${missing ? `<div class="card" style="border-color:#4d3a1a"><p>За ${monthName(ym)} коммунальные услуги ещё не внесены.</p></div>` : ""}
     <button class="btn primary" id="add">+ Добавить</button>
-    ${list.map((x) => `<div class="card tap" data-e="${x.id}"><div class="row between"><b>${esc(x.title || cfg.title)}</b><b>${money(x.amount)}</b></div>
-      <p class="small muted">${fdate(x.spent_on)}${EQ_TAG[x.category] ? ` · <span class="chip acc">${EQ_TAG[x.category]}</span>` : ""}${x.note ? " · " + esc(x.note) : ""}</p></div>`).join("") || (missing ? "" : empty("Записей за этот месяц нет."))}`;
+    ${list.map((x) => `<div class="card ${owner ? "tap" : ""}" data-e="${x.id}"><div class="row between"><b>${esc(x.title || cfg.title)}</b><b>${money(x.amount)}</b></div>
+      <p class="small muted">${fdate(x.spent_on)}${EQ_TAG[x.category] ? ` · <span class="chip acc">${EQ_TAG[x.category]}</span>` : ""}${x.note ? " · " + esc(x.note) : ""}${x.author ? " · внёс: " + esc(x.author) : ""}</p>
+      ${x.payer ? `<p class="small"><span class="chip acc">из личных: ${esc(x.payer)}</span> ${x.reimbursed_at ? `<span class="chip ok">возвращено</span>` : `<span class="muted">ждёт возврата</span>`}</p>` : ""}
+      <div class="row wrap">${x.has_receipt ? `<button class="btn sm" data-erc="${x.id}">Чек</button>` : ""}
+      ${owner && x.payer && !x.reimbursed_at ? `<button class="btn sm primary" data-rb="${x.id}">Деньги возвращены</button>` : ""}</div></div>`).join("") || (missing ? "" : empty("Записей за этот месяц нет."))}`;
   bindMonthBar(box, "cm");
   const form = (x) => {
     const today = localDate(), defDate = ym === today.slice(0, 7) ? today : from;
-    let askDel = false;
+    let askDel = false, rc = null;
     sheet(`<h2>${x ? "Изменить" : "Новая"} запись</h2><p class="muted small">${cfg.title}</p>
       <label>Название</label><input id="t" value="${esc(x ? x.title || "" : "")}" placeholder="${cfg.ph}">
       <label>Сумма, ₸</label><input id="a" type="number" min="1" value="${x ? x.amount : ""}">
       <label>Дата</label><input id="d" type="date" value="${x ? x.spent_on : defDate}">
       ${sid === "equip" ? `<label>Для чего</label><select id="c"><option value="equipment_rent">Для аренды и уроков</option><option value="equipment_sale">На продажу</option></select>` : ""}
+      <label>Кто заплатил</label><select id="pb" ${x && x.reimbursed_at ? "disabled" : ""}><option value="">Школа (из общих денег)</option>${payers.map((u) => `<option value="${u.id}">Из личных: ${esc(u.name)}</option>`).join("")}</select>
+      <p class="small muted">Если заплатили из своих — выберите человека: сумма учтётся при расчёте выплат и долей.</p>
       <label>Заметка (необязательно)</label><input id="n" value="${esc(x ? x.note || "" : "")}">
-      <button class="btn primary" id="go">Сохранить</button>${x ? `<button class="btn danger" id="del">Удалить</button>` : ""}`, (el) => {
+      <label>Чек</label><div class="row wrap"><button class="btn sm" id="rcb">Прикрепить чек</button>${x && x.has_receipt ? `<button class="btn sm ghost" id="rco">Открыть текущий</button>` : ""}<span class="small muted" id="rcn"></span></div>
+      <button class="btn primary" id="go">Сохранить</button>${x && owner ? `<button class="btn danger" id="del">Удалить</button>` : ""}`, (el) => {
       if (x && sid === "equip") q(el, "#c").value = x.category;
+      if (x && x.payer) { const o = payers.find((u) => u.name === x.payer); if (o) q(el, "#pb").value = o.id; }
+      q(el, "#rcb").onclick = async () => { const f = await pickFile(); if (f) { rc = f; q(el, "#rcn").textContent = "Файл выбран"; } };
+      const ro = q(el, "#rco"); if (ro) ro.onclick = async () => { const r = await run(() => api("expense_receipt_url", { id: x.id })); if (r) openUrl(r.url); };
       q(el, "#go").onclick = async () => {
-        await run(() => api("expense_upsert", { id: x && x.id, category: sid === "equip" ? val(el, "#c") : cfg.cats[0], amount: val(el, "#a"), spent_on: val(el, "#d"), title: val(el, "#t"), note: val(el, "#n") }), "Сохранено");
-        closeSheet(); renderAdmin();
+        const r = await run(() => api("expense_upsert", { id: x && x.id, category: sid === "equip" ? val(el, "#c") : cfg.cats[0], amount: val(el, "#a"), spent_on: val(el, "#d"), title: val(el, "#t"), note: val(el, "#n"), paid_by: val(el, "#pb") }));
+        if (!r) return;
+        if (rc) await run(() => api("expense_receipt_set", { id: r.id, file: rc.data, mime: rc.mime }));
+        toast("Сохранено"); closeSheet(); renderAdmin();
       };
-      if (x) q(el, "#del").onclick = async () => {
+      if (x && owner) q(el, "#del").onclick = async () => {
         if (!askDel) { askDel = true; q(el, "#del").textContent = "Точно удалить?"; return; }
         await run(() => api("expense_delete", { id: x.id }), "Удалено"); closeSheet(); renderAdmin();
       };
     });
   };
   q(box, "#add").onclick = () => form(null);
-  box.querySelectorAll("[data-e]").forEach((c) => c.onclick = () => form(list.find((x) => x.id === c.dataset.e)));
+  box.querySelectorAll("[data-e]").forEach((c) => c.onclick = (ev) => { if (owner && !ev.target.closest("button")) form(list.find((x) => x.id === c.dataset.e)); });
+  box.querySelectorAll("[data-erc]").forEach((b) => b.onclick = async () => { const r = await run(() => api("expense_receipt_url", { id: b.dataset.erc })); if (r) openUrl(r.url); });
+  box.querySelectorAll("[data-rb]").forEach((b) => b.onclick = async () => { await run(() => api("expense_reimburse", { id: b.dataset.rb }), "Отмечено"); renderAdmin(); });
 }
 
 // ---------- ИТОГИ ----------
+const weekStart = (d) => { const wd = new Date(d + "T00:00:00Z").getUTCDay(); return addDays(d, -((wd + 6) % 7)); };
 function reportRange() {
   const rp = (S.sub.rp ||= { mode: "month", ym: localDate().slice(0, 7), from: "", to: "" });
+  if (rp.mode === "week") { rp.wk ||= weekStart(localDate()); return [rp.wk, addDays(rp.wk, 6)]; }
   if (rp.mode === "month") return monthRange(rp.ym);
   if (rp.mode === "3m") return [monthRange(monthShift(rp.ym, -2))[0], monthRange(rp.ym)[1]];
   if (rp.mode === "year") { const y = rp.ym.slice(0, 4); return [`${y}-01-01`, `${y}-12-31`]; }
@@ -113,6 +180,7 @@ function reportRange() {
 }
 function reportLabel() {
   const rp = S.sub.rp;
+  if (rp.mode === "week") return `${fdate(rp.wk).slice(0, 5)} – ${fdate(addDays(rp.wk, 6)).slice(0, 5)}`;
   if (rp.mode === "month") return monthName(rp.ym);
   if (rp.mode === "3m") return `${ymLabel(monthShift(rp.ym, -2))} – ${ymLabel(rp.ym)}`;
   if (rp.mode === "year") return `${rp.ym.slice(0, 4)} год`;
@@ -124,8 +192,8 @@ const monthsTable = (months, cols) => months.length > 1 ? `<details class="card"
 async function aReport(box, sid) {
   const rp = (S.sub.rp ||= { mode: "month", ym: localDate().slice(0, 7), from: "", to: "" });
   const [from, to] = reportRange();
-  const d = await api("finance_report", { from, to });
-  const modes = [["month", "Месяц"], ["3m", "3 месяца"], ["year", "Год"], ["custom", "Свой период"]];
+  const [d, pv] = await Promise.all([api("finance_report", { from, to }), rp.mode === "week" ? api("finance_report", { from: addDays(from, -7), to: addDays(from, -1) }) : null]);
+  const modes = [["week", "Неделя"], ["month", "Месяц"], ["3m", "3 месяца"], ["year", "Год"], ["custom", "Свой период"]];
   const step = rp.mode === "month" ? 1 : rp.mode === "3m" ? 3 : 12;
   let body = "";
   if (sid === "income") {
@@ -144,9 +212,13 @@ async function aReport(box, sid) {
       ${monthsTable(d.months, (m) => `<b>${money(m.expense)}</b>`)}`;
   } else {
     const net = d.income.net, margin = net > 0 ? Math.round(d.profit / net * 100) : null;
-    body = `<div class="stat"><span class="muted small">Прибыль</span><b style="color:${d.profit < 0 ? "var(--danger)" : "var(--accent)"}">${money(d.profit)}</b>${margin != null ? `<span class="small muted">рентабельность ${margin}%</span>` : ""}</div>
+    const pc = (n) => `color:${n < 0 ? "var(--danger)" : "var(--accent)"}`;
+    body = `<div class="stat"><span class="muted small">Прибыль по проведённым занятиям</span><b style="${pc(d.profit)}">${money(d.profit)}</b>${margin != null ? `<span class="small muted">рентабельность ${margin}%</span>` : ""}</div>
+      <div class="stat" style="margin-top:10px"><span class="muted small">Прибыль деньгами (зарплаты — по факту выплат и авансов)</span><b style="${pc(d.cash.profit)}">${money(d.cash.profit)}</b></div>
+      ${pv ? `<p class="small muted" style="margin:8px 0 0">Прошлая неделя: ${money(pv.profit)} · разница ${d.profit - pv.profit >= 0 ? "+" : "−"}${money(Math.abs(d.profit - pv.profit))}</p>` : ""}
       <div class="grid2" style="margin-top:10px"><div class="stat tap" data-go="income"><span class="muted small">Доход</span><b>${money(net)}</b></div><div class="stat tap" data-go="expense"><span class="muted small">Расход</span><b>${money(d.expense.total)}</b></div></div>
       ${monthsTable(d.months, (m) => `<span><span class="small muted">${money(m.income)} − ${money(m.expense)} = </span><b style="color:${m.profit < 0 ? "var(--danger)" : "var(--ok)"}">${money(m.profit)}</b></span>`)}
+      <h3 style="margin-top:16px">Доли партнёров</h3><div class="card">${d.partners.map((x) => `<div class="list-item"><div class="row between"><span>${esc(x.name)}</span><b>${money(x.share)}</b></div>${x.owed ? `<p class="small muted">Заплатил(а) из личных, ещё не возвращено: <b>${money(x.owed)}</b> → к получению ${money(x.share + x.owed)}</p>` : ""}${x.personal_period ? `<p class="small muted">Трат из личных за период: ${money(x.personal_period)}</p>` : ""}</div>`).join("") || `<p class="small muted">Нет фаундеров.</p>`}<p class="small muted">Прибыль делится поровну между фаундерами. Траты из личных уже учтены в расходах; пока деньги не возвращены, они добавляются к сумме на руки.</p></div>
       <h3 style="margin-top:16px">Загрузка сетапов</h3><div class="card">${d.load.map((l) => `<div class="list-item"><div class="row between"><span>${esc(l.setup)}</span><span>${l.lessons}/${l.capacity} · ${l.pct}%</span></div><div class="bar"><i style="width:${Math.min(100, l.pct)}%"></i></div></div>`).join("") || `<p class="muted">Добавьте сетапы</p>`}</div>
       <p class="small muted">Доход — по дате оплаты, зарплаты — по дате урока, аренда — пропорционально дням.</p>`;
   }
@@ -160,8 +232,8 @@ async function aReport(box, sid) {
     const ch = () => { rp.from = val(box, "#df"); rp.to = val(box, "#dt"); if (rp.from && rp.to && rp.from <= rp.to) renderAdmin(); else toast("Начало периода позже конца", true); };
     q(box, "#df").onchange = ch; q(box, "#dt").onchange = ch;
   } else {
-    q(box, "#pm").onclick = () => { rp.ym = monthShift(rp.ym, -step); renderAdmin(); };
-    q(box, "#nm").onclick = () => { rp.ym = monthShift(rp.ym, step); renderAdmin(); };
+    q(box, "#pm").onclick = () => { if (rp.mode === "week") rp.wk = addDays(rp.wk, -7); else rp.ym = monthShift(rp.ym, -step); renderAdmin(); };
+    q(box, "#nm").onclick = () => { if (rp.mode === "week") rp.wk = addDays(rp.wk, 7); else rp.ym = monthShift(rp.ym, step); renderAdmin(); };
   }
   box.querySelectorAll("[data-go]").forEach((b) => b.onclick = () => adminGo("report", b.dataset.go));
 }

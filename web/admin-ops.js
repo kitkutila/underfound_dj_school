@@ -115,7 +115,7 @@ async function teamTeachers(box) {
   const [list, setups, reqs, cat, cfg] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list"), api("indiv_catalog", { all: true }).catch(() => ({ topics: [] })), api("settings_get")]);
   const base = baseTerms(cfg);
   const isF = isOwner(), approval = S.settings.team && S.settings.team.teacher_approval;
-  box.innerHTML = `<div class="row"><button class="btn primary" id="addT">+ Добавить преподавателя</button>${isOwner() ? `<button class="btn" id="invT">Пригласить по ссылке</button>` : ""}</div>
+  box.innerHTML = `<div class="row"><button class="btn primary" id="addT">+ Добавить преподавателя</button><button class="btn" id="invT">Пригласить по ссылке</button></div>
     ${!isF && approval ? `<p class="small muted">Новых преподавателей согласует фаундер.</p>` : ""}
     ${reqs.length ? `<h3>На согласовании</h3>` + reqs.map((r) => `<div class="card"><b>${esc(uname(r.user))}</b>${ulink(r.user)}<p class="small muted">Предложил: ${esc(uname(r.by))}${r.note ? " · " + esc(r.note) : ""}</p>${r.terms ? `<p class="small muted">${termsLine(r.terms, base)}</p>` : ""}
       ${isF ? `<div class="row"><button class="btn sm primary" data-ap="${r.id}">Одобрить</button><button class="btn sm danger" data-rj="${r.id}">Отклонить</button></div>` : `<span class="chip warn">ждёт фаундера</span>`}</div>`).join("") : ""}
@@ -134,6 +134,8 @@ async function teamTeachers(box) {
       <label>Процент преподавателя от абонемента, %</label><input data-f="pay_pct" type="number" min="0" max="100" value="${t.pay_pct ?? ""}" placeholder="${base.pct}">
       <label>Гонорар за 1 частный урок, ₸</label><input data-f="private_fee" type="number" min="0" value="${t.private_fee ?? ""}" placeholder="${base.fee}">
       <p class="small muted">Частный урок для ученика = гонорар преподавателя + студия (${money(base.studio)}): сейчас ${money((t.private_fee ?? base.fee) + base.studio)}. За пробный урок вся оплата ученика уходит преподавателю, доплата за перенос остаётся школе.</p>
+      <label>Выплата зарплаты</label><select data-f="pay_freq"><option value="monthly" ${t.pay_freq !== "twice" ? "selected" : ""}>Раз в месяц (за весь месяц)</option><option value="twice" ${t.pay_freq === "twice" ? "selected" : ""}>Два раза в месяц (1–15 и 16–конец)</option></select>
+      <p class="small muted">Курсы и частные уроки копятся и выплачиваются вместе. Разовая просьба выплатить раньше — это аванс («Затраты → Авансы»), он вычтется из ближайшей выплаты.</p>
       <label>Темы индивов</label>${(cat.topics || []).map((tp) => `<label class="check"><input type="checkbox" data-tp="${tp.id}" ${(t.topic_ids || []).includes(tp.id) ? "checked" : ""}> <span>${esc(tp.name)}</span></label>`).join("") || `<p class="small muted">Темы добавляются в Настройках.</p>`}
       <p class="small muted">Заявки на индивы приходят только по отмеченным темам и только в окна преподавателя в Пт–Вс (их он задаёт в своём кабинете). «Индивов» — сколько он провёл или получил за 30 дней: по нему распределяем новые заявки поровну.</p>
       <p class="small muted" style="margin-top:10px">Сетап: <b>${esc((setups.find((s) => s.id === t.setup_id) || {}).name || "не выбран")}</b> — выбирает преподаватель в своём кабинете.</p>
@@ -142,7 +144,7 @@ async function teamTeachers(box) {
       <label class="check"><input type="checkbox" data-f="active" ${t.active ? "checked" : ""}> Показывать и записывать</label>
       <button class="btn sm primary" data-save>Сохранить</button></div></details>`).join("") || empty("Преподавателей пока нет.")}`;
   bindOpen(box);
-  if (isF) q(box, "#invT").onclick = () => inviteSheet(box, "teacher");
+  q(box, "#invT").onclick = () => inviteSheet(box, "teacher");
   q(box, "#addT").onclick = addTeacherSheet;
   box.querySelectorAll("[data-ap]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_request_decide", { id: b.dataset.ap, approve: true }), "Преподаватель добавлен"); renderAdmin(); });
   box.querySelectorAll("[data-rj]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_request_decide", { id: b.dataset.rj, approve: false }), "Отклонено"); renderAdmin(); });
@@ -188,12 +190,12 @@ async function addTeacherSheet() {
 }
 async function teamAdmins(box) {
   const list = await api("users_list", { role: "admin" });
-  box.innerHTML = `${isOwner() ? `<div class="row"><button class="btn primary" id="addA">+ Добавить администратора</button><button class="btn" id="invA">Пригласить по ссылке</button></div><div id="invl"></div>` : `<p class="small muted">Назначает и снимает администраторов только фаундер.</p>`}
+  box.innerHTML = `${isOwner() ? `<div class="row"><button class="btn primary" id="addA">+ Добавить администратора</button><button class="btn" id="invA">Пригласить по ссылке</button></div><div id="invl"></div>` : `<p class="small muted">Назначает и снимает администраторов только фаундер. Пригласить по ссылке может и администратор — фаундер получит уведомление.</p><button class="btn" id="invA">Пригласить по ссылке</button><div id="invl"></div>`}
     ${list.map((u) => `<div class="card"><div class="row between"><b>${esc(uname(u))}</b>${isOwner() && !u.roles.includes("owner") ? `<button class="btn sm danger" data-rm="${u.id}">Снять роль</button>` : ""}</div>
       <p class="small muted">${ulink(u)}${u.phone ? " · " + esc(u.phone) : ""}</p><p>${rolesChips(u)}</p></div>`).join("") || empty("Администраторов нет.")}`;
+  q(box, "#invA").onclick = () => inviteSheet(box, "admin");
+  drawInvites(box);
   if (isOwner()) {
-    q(box, "#invA").onclick = () => inviteSheet(box, "admin");
-    drawInvites(box);
     q(box, "#addA").onclick = () => {
       let picked = null;
       sheet(`<h2>Добавить администратора</h2><p class="small muted">Человек должен хотя бы раз открыть бота @${esc(S.settings.bot || "")}. Он получит уведомление.</p>

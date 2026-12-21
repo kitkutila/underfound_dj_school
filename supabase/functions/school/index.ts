@@ -6,6 +6,7 @@ import { NOTIFY_EVENTS, tgSendDocument,
 import { handleBot } from "./bot.ts";
 import { handleCron } from "./cron.ts";
 import { finActions, payrollFor } from "./fin.ts";
+import { payoutActions } from "./payouts.ts";
 import { peopleActions } from "./people.ts";
 import { profileActions } from "./profile.ts";
 import { publicActions, sessionUser } from "./auth.ts";
@@ -243,6 +244,7 @@ const rule = (v: unknown, max: number, what: string) => { try { return ruleNum(v
 function termsPatch(p: any): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of ["display_name", "phone", "instagram"]) if (p?.[k] !== undefined) out[k] = String(p[k] ?? "").trim().slice(0, 120) || null;
+  if (p?.pay_freq !== undefined) { if (!["monthly", "twice"].includes(p.pay_freq)) fail("Выплаты: раз в месяц или два раза"); out.pay_freq = p.pay_freq; }
   const lim: Record<string, number> = { sub_price: 10_000_000, pay_pct: 100, private_fee: 10_000_000 };
   for (const [k, mx] of Object.entries(lim)) {
     if (p?.[k] === undefined) continue;
@@ -928,7 +930,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     for (const k of ["display_name", "bio", "style", "mix_links", "active"]) if (p[k] !== undefined) patch[k] = p[k] === "" ? null : p[k];
     if (Array.isArray(p.levels)) patch.levels = p.levels.filter((k: string) => k in LEVELS);
     // контакты и условия: меняют администратор и фаундер; пустое значение возвращает базовое условие
-    Object.assign(patch, termsPatch(Object.fromEntries(["phone", "instagram", "sub_price", "pay_pct", "private_fee"].filter((k) => p[k] !== undefined).map((k) => [k, p[k]]))));
+    Object.assign(patch, termsPatch(Object.fromEntries(["phone", "instagram", "sub_price", "pay_pct", "private_fee", "pay_freq"].filter((k) => p[k] !== undefined).map((k) => [k, p[k]]))));
     await db.from("teachers").upsert(patch); return { ok: true };
   },
   async setups_list({ user }) {
@@ -1091,6 +1093,22 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const ids = (data ?? []).map((x: any) => x.ref_id).filter(Boolean);
     const { data: prs } = ids.length ? await db.from("products").select("id,title,category").in("id", ids) : { data: [] };
     return (data ?? []).map((x: any) => ({ ...x, product: (prs ?? []).find((y: any) => y.id === x.ref_id) ?? null }));
+  },
+  /** Чек к записи о затрате: прикрепляет тот, кто внёс запись, или фаундер */
+  async expense_receipt_set({ user, p }) {
+    need(user, "admin", "owner");
+    const { data: x } = await db.from("expenses").select("id,created_by").eq("id", p.id).maybeSingle();
+    if (!x) fail("Запись не найдена", 404);
+    if (!user.roles.includes("owner") && x!.created_by !== user.id) fail("Нет доступа", 403);
+    const path = `expenses/${x!.id}/${Date.now()}.${extOf(p.mime)}`;
+    await uploadFile(path, p.file, p.mime);
+    await db.from("expenses").update({ receipt_path: path }).eq("id", x!.id);
+    return { ok: true };
+  },
+  async expense_receipt_url({ user, p }) {
+    need(user, "admin", "owner");
+    const { data } = await db.from("expenses").select("receipt_path").eq("id", p.id).maybeSingle();
+    return { url: await signed(data?.receipt_path ?? null) };
   },
   async payment_receipt_url({ user, p }) {
     need(user, "admin", "owner");
@@ -1314,7 +1332,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
 };
 
-Object.assign(actions, finActions, peopleActions, profileActions);
+Object.assign(actions, finActions, payoutActions, peopleActions, profileActions);
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions };
 Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }));
 

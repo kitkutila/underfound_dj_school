@@ -198,6 +198,33 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
   return { teachers: list, total: sum(list.map((t) => t.payout)), by_month: byMonth };
 }
 
+const uname = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "—");
+
+/** «Деньги»: вместо начисленной зарплаты — аванс и выплаты, которые реально ушли за период */
+async function cashPart(from: string, to: string, fromIso: string, toIso: string, accrued: number, net: number, expTotal: number) {
+  const { data: adv } = await db.from("teacher_advances").select("amount").gte("created_at", fromIso).lt("created_at", toIso);
+  const { data: po } = await db.from("teacher_payouts").select("paid,reimbursed").gte("paid_at", fromIso).lt("paid_at", toIso);
+  const payrollOut = sum((adv ?? []).map((x: any) => x.amount)) + sum((po ?? []).map((x: any) => x.paid - x.reimbursed));
+  const expense = expTotal - accrued + payrollOut;
+  return { payroll_out: payrollOut, expense, profit: net - expense };
+}
+/** Доли партнёров поровну между фаундерами + что им должны за траты из личных денег */
+async function partnersPart(profit: number, from: string, to: string) {
+  const { data: owners } = await db.from("users").select("id,first_name,last_name,username").contains("roles", ["owner"]).order("created_at");
+  const list = owners ?? [];
+  if (!list.length) return [];
+  const { data: open } = await db.from("expenses").select("paid_by,amount,spent_on,reimbursed_at").in("paid_by", list.map((o: any) => o.id));
+  const n = list.length, base = Math.trunc(profit / n);
+  return list.map((o: any, i: number) => {
+    const mine = (open ?? []).filter((x: any) => x.paid_by === o.id);
+    return {
+      id: o.id, name: uname(o), share: i === 0 ? profit - base * (n - 1) : base,
+      personal_period: sum(mine.filter((x: any) => x.spent_on >= from && x.spent_on <= to).map((x: any) => x.amount)),
+      owed: sum(mine.filter((x: any) => !x.reimbursed_at).map((x: any) => x.amount)),
+    };
+  });
+}
+
 const checkRange = (from: unknown, to: unknown) => {
   if (!DATE_RE.test(String(from)) || !DATE_RE.test(String(to))) fail("Неверный период");
   if (String(from) > String(to)) fail("Начало периода позже конца");
@@ -311,27 +338,57 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
 
   // ===== Затраты =====
   async expenses_list({ user, p }) {
-    need(user, "owner");
+    need(user, "admin", "owner");
     const cats = (Array.isArray(p.categories) ? p.categories : []).filter((c: string) => EXP_CATS.includes(c));
     if (!cats.length) fail("Не указана категория");
     checkRange(p.from, p.to);
     const { data } = await db.from("expenses").select("*").in("category", cats).gte("spent_on", p.from).lte("spent_on", p.to).order("spent_on", { ascending: false }).order("created_at", { ascending: false }).limit(500);
-    return data;
+    const ids = [...new Set((data ?? []).flatMap((x: any) => [x.created_by, x.paid_by]).filter(Boolean))] as string[];
+    const names = new Map<string, string>();
+    if (ids.length) { const { data: us } = await db.from("users").select("id,first_name,last_name,username").in("id", ids); for (const u of us ?? []) names.set(u.id, uname(u)); }
+    return (data ?? []).map((x: any) => ({ ...x, receipt_path: undefined, has_receipt: !!x.receipt_path, author: x.created_by ? names.get(x.created_by) ?? null : null, payer: x.paid_by ? names.get(x.paid_by) ?? null : null }));
+  },
+  /** Люди, которые могут заплатить из личных денег: фаундеры, администраторы, преподаватели */
+  async expense_payers({ user }) {
+    need(user, "admin", "owner");
+    const { data } = await db.from("users").select("id,first_name,last_name,username,roles").overlaps("roles", ["owner", "admin", "teacher"]).order("first_name");
+    return (data ?? []).map((u: any) => ({ id: u.id, name: uname(u), owner: u.roles.includes("owner") }));
   },
   async expense_upsert({ user, p }) {
-    need(user, "owner");
+    need(user, "admin", "owner");
+    if (p.id && !has(user, "owner")) fail("Менять записи может только фаундер", 403);
     if (!EXP_CATS.includes(p.category)) fail("Неверная категория");
     const amount = Math.round(Number(p.amount));
     if (!(amount > 0)) fail("Укажите сумму");
     if (!DATE_RE.test(String(p.spent_on))) fail("Укажите дату");
-    const row = { category: p.category, amount, spent_on: p.spent_on, title: p.title ? String(p.title).slice(0, 160) : null, note: p.note ? String(p.note).slice(0, 500) : null };
-    if (p.id) await db.from("expenses").update(row).eq("id", p.id);
-    else await db.from("expenses").insert({ ...row, created_by: user.id });
-    return { ok: true };
+    let paid_by: string | null = null;
+    if (p.paid_by) {
+      const { data: u } = await db.from("users").select("id,roles").eq("id", p.paid_by).maybeSingle();
+      if (!u || !u.roles.some((r: string) => ["owner", "admin", "teacher"].includes(r))) fail("Выберите, кто заплатил");
+      paid_by = u.id;
+    }
+    const row: Record<string, unknown> = { category: p.category, amount, spent_on: p.spent_on, title: p.title ? String(p.title).slice(0, 160) : null, note: p.note ? String(p.note).slice(0, 500) : null };
+    if (p.id) {
+      const { data: old } = await db.from("expenses").select("reimbursed_at").eq("id", p.id).maybeSingle();
+      if (!old?.reimbursed_at) row.paid_by = paid_by; // после возврата денег плательщика не меняем
+      await db.from("expenses").update(row).eq("id", p.id);
+      return { ok: true, id: p.id };
+    }
+    const { data: ins } = await db.from("expenses").insert({ ...row, paid_by, created_by: user.id }).select("id").single();
+    return { ok: true, id: ins?.id };
   },
   async expense_delete({ user, p }) {
     need(user, "owner");
     await db.from("expenses").delete().eq("id", p.id); return { ok: true };
+  },
+  /** Фаундер отмечает, что вернул деньги тому, кто заплатил из личных */
+  async expense_reimburse({ user, p }) {
+    need(user, "owner");
+    const { data: x } = await db.from("expenses").select("id,paid_by,reimbursed_at").eq("id", p.id).maybeSingle();
+    if (!x || !x.paid_by) fail("Запись не найдена");
+    if (x.reimbursed_at) fail("Уже возвращено");
+    await db.from("expenses").update({ reimbursed_at: new Date().toISOString(), reimbursed_by: user.id }).eq("id", p.id);
+    return { ok: true };
   },
   async payroll_report({ user, s, p }) {
     need(user, "owner");
@@ -344,7 +401,12 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async finance_report({ user, s, p }) {
     need(user, "owner");
     checkRange(p.from, p.to);
-    const from = String(p.from), to = String(p.to);
+    return await financeReport(s, String(p.from), String(p.to));
+  },
+};
+
+/** Доход, расход и прибыль за период (и по занятиям, и «деньгами»), доли партнёров */
+export async function financeReport(s: Record<string, any>, from: string, to: string) {
     const fromIso = localToUtc(from, 0).toISOString(), toIso = localToUtc(addDays(to, 1), 0).toISOString();
     const months = monthsBetween(monthKey(from), monthKey(to));
     const B: Record<string, Record<string, number>> = {};
@@ -376,8 +438,10 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
       const n = ls.filter((l) => l.setup_id === st.id).length, cap = schoolDays * slots;
       return { setup: st.name, lessons: n, capacity: cap, pct: cap ? Math.round(100 * n / cap) : 0 };
     });
+    const cash = await cashPart(from, to, fromIso, toIso, pay.total, gross - refundsTotal, expTotal);
+    const partners = await partnersPart(gross - refundsTotal - expTotal, from, to);
     return {
-      from, to,
+      from, to, cash, partners,
       income: { gross, refunds: refundsTotal, net: gross - refundsTotal, by },
       expense: { total: expTotal, payroll: pay.total, rent: rentTotal, ...ex },
       profit: gross - refundsTotal - expTotal,
@@ -388,5 +452,4 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
       payroll: pay.teachers.map((t: any) => ({ name: t.name, pay_pct: t.pay_pct, private_fee: t.private_fee, lessons: t.lessons, base: t.base, payout: t.payout })),
       rent, load,
     };
-  },
-};
+}

@@ -2,6 +2,7 @@
 import { db, esc, fmtDateTime, getSettings, json, local, notifyStaff, notifyUser } from "./core.ts";
 import { indivCron } from "./indiv.ts";
 import { proposalsCron } from "./proposals.ts";
+import { financeCron } from "./payouts.ts";
 
 export async function handleCron(req: Request): Promise<Response> {
   const s = await getSettings();
@@ -90,5 +91,7 @@ export async function handleCron(req: Request): Promise<Response> {
     const { count: leads } = await db.from("leads").select("id", { count: "exact", head: true }).eq("status", "new");
     if ((pend ?? 0) + (leads ?? 0) > 0) await notifyStaff(`☀️ Доброе утро! Чеков на проверке: ${pend ?? 0}, новых заявок: ${leads ?? 0}.`, "digest", "adm:home");
   }
+  // 8. Недельная сводка и напоминания о выплатах фаундерам
+  try { Object.assign(log, await financeCron(s, now)); } catch (e) { console.error("finance cron", (e as Error)?.message); }
   return json({ ok: true, ...log });
 }

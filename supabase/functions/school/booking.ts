@@ -92,7 +92,7 @@ export function makeBooking(H: any) {
         await closeSub(sub, "Отказ от брони");
         await notifyStaff(`↩️ Ученик отказался от брони: <b>${esc(nameOf(user))}</b> · ${fmtDateTime(localToUtc(sub.starts_on, sub.start_hour))}`, "lead", "adm:course");
       }
-      promote(s).catch((e) => console.error("promote", e?.message));
+      try { await promote(s); } catch (e) { console.error("promote", (e as Error)?.message); }
       return { ok: true, refund_amount: refund?.amount ?? 0 };
     },
 

@@ -1061,7 +1061,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (sub.prepay_payment_id && sub.prepay_payment_id !== sub.payment_id) {
       await refundForPayment(sub.prepay_payment_id, sub.kind, sub.id, p.prepay_refund_amount !== undefined && p.prepay_refund_amount !== "" ? Number(p.prepay_refund_amount) : await booking.prepayRefundByRule(sub), reason, user.id);
     }
-    booking.promote().catch((e: any) => console.error("promote", e?.message));
+    try { await booking.promote(); } catch (e) { console.error("promote", (e as Error)?.message); }
     if (!refund || refund.status !== "pending") await notifyUser(sub.student_id, `❌ ${sub.kind === "trial" ? "Пробный урок" : "Абонемент"} отменён${reason ? `: ${esc(reason)}` : ""}.`);
     return { ok: true, refund };
   },

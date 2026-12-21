@@ -403,16 +403,32 @@ async function renderShop() {
   const s = q($app, "#store"); if (s) s.onclick = () => productsSheet("Магазин", shop);
 }
 function productsSheet(title, items) {
-  sheet(`<h2>${title}</h2>${items.map((x) => `<div class="card">
+  const colors = (x) => [...new Set((x.variants || []).map((v) => v.color))];
+  sheet(`<h2>${title}</h2>${items.map((x) => `<div class="card" data-pid="${x.id}">
       ${x.image_url ? `<img src="${esc(x.image_url)}" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;margin-bottom:10px">` : ""}
       <div class="row between"><h3 style="margin:0">${esc(x.title)}</h3><b>${money(x.price)}</b></div>
       ${x.description ? `<p class="small muted">${esc(x.description)}</p>` : ""}
-      <button class="btn primary" data-buy="${x.id}">Купить</button></div>`).join("")}`, (el) => {
+      ${x.variants ? `<div class="grid2"><div><label>Цвет</label><select data-col><option value="">Выберите</option>${colors(x).map((c) => `<option>${esc(c)}</option>`).join("")}</select></div>
+        <div><label>Размер</label><select data-siz disabled><option value="">Сначала цвет</option></select></div></div>` : ""}
+      <button class="btn primary" data-buy="${x.id}" ${x.variants ? "disabled" : ""}>Купить</button></div>`).join("")}`, (el) => {
+    el.querySelectorAll("[data-pid]").forEach((card) => {
+      const x = items.find((i) => i.id === card.dataset.pid), col = q(card, "[data-col]"), siz = q(card, "[data-siz]"), buy = q(card, "[data-buy]");
+      if (!x.variants) return;
+      col.onchange = () => {
+        const vs = x.variants.filter((v) => v.color === col.value);
+        siz.disabled = !vs.length; buy.disabled = true;
+        siz.innerHTML = vs.length ? `<option value="">Выберите</option>` + vs.map((v) => `<option value="${v.id}">${esc(v.size)}</option>`).join("") : `<option value="">Сначала цвет</option>`;
+      };
+      siz.onchange = () => { buy.disabled = !siz.value; };
+    });
     el.querySelectorAll("[data-buy]").forEach((b) => b.onclick = async () => {
       if (!(await ensureOffer())) return;
-      const x = items.find((i) => i.id === b.dataset.buy);
-      const r = await run(() => api("product_buy", { id: x.id }));
-      sheet(`<h2>${esc(x.title)}</h2><p>Оплатите и загрузите чек. После подтверждения заберите заказ в студии.</p>${payBlock(r.payment)}`, (e2) => bindPay(e2));
+      const x = items.find((i) => i.id === b.dataset.buy), card = b.closest("[data-pid]");
+      const vid = x.variants ? q(card, "[data-siz]").value : undefined;
+      const v = x.variants ? x.variants.find((y) => y.id === vid) : null;
+      const r = await run(() => api("product_buy", { id: x.id, variant_id: vid }));
+      if (!r) return;
+      sheet(`<h2>${esc(x.title)}</h2>${v ? `<p class="muted small">${esc(v.color)} · размер ${esc(v.size)}</p>` : ""}<p>Оплатите и загрузите чек. После подтверждения заберите заказ в студии.</p>${payBlock(r.payment)}`, (e2) => bindPay(e2));
     });
   });
 }

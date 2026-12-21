@@ -1,0 +1,180 @@
+// UNDERFOUND: мерч с цветами и размерами — приходы партиями, остатки, себестоимость (калькулятор) и расход.
+import { db, esc, fail, local, notifyUser } from "./core.ts";
+
+type U = { id: string; roles: string[] } & Record<string, any>;
+type Ctx = { user: U; s: Record<string, any>; p: Record<string, any> };
+const has = (u: U, ...r: string[]) => r.some((x) => u.roles.includes(x));
+const need = (u: U, ...r: string[]) => { if (!has(u, ...r)) fail("Нет доступа", 403); };
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+const uname = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "—");
+const money = (n: number) => `${Math.round(n).toLocaleString("ru-RU")} ₸`;
+const clean = (v: unknown, n = 40) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, n);
+const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const nonNeg = (v: unknown, what: string) => { const x = Math.round(Number(v ?? 0)); if (isNaN(x) || x < 0 || x > 100_000_000) fail(`Проверьте число: ${what}`); return x; };
+export const SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
+const sizeKey = (s: string) => { const i = SIZES.indexOf(s.toUpperCase()); return i < 0 ? 100 : i; };
+export const prodTitle = (kind: string, model: string) => model ? `${kind} «${model}»` : kind;
+
+/** Остаток товара на витрине = сумма остатков по размерам (ноль — товар скрыт) */
+export async function recomputeStock(productId: string) {
+  const { data } = await db.from("merch_variants").select("qty").eq("product_id", productId);
+  await db.from("products").update({ stock: sum((data ?? []).map((x: any) => x.qty)) }).eq("id", productId);
+}
+async function owners(): Promise<string[]> {
+  const { data } = await db.from("users").select("id").contains("roles", ["owner"]);
+  return (data ?? []).map((x: any) => x.id);
+}
+
+export const merchActions: Record<string, (c: Ctx) => Promise<unknown>> = {
+  /** Что уже есть: из этих значений выбирают при приходе, новое можно ввести руками */
+  async merch_options({ user }) {
+    need(user, "admin", "owner");
+    const { data: prods } = await db.from("products").select("id,kind,model,price,active").eq("has_variants", true);
+    const { data: vs } = await db.from("merch_variants").select("color,size");
+    const uniq = (xs: string[]) => [...new Map(xs.filter(Boolean).map((x) => [x.toLowerCase(), x])).values()].sort((a, b) => a.localeCompare(b));
+    const sizes = [...new Set([...SIZES, ...(vs ?? []).map((x: any) => x.size)])].sort((a, b) => sizeKey(a) - sizeKey(b) || a.localeCompare(b));
+    return {
+      kinds: uniq((prods ?? []).map((x: any) => x.kind)),
+      models: (prods ?? []).map((x: any) => ({ id: x.id, kind: x.kind, model: x.model, price: has(user, "owner") ? x.price : undefined })),
+      colors: uniq((vs ?? []).map((x: any) => x.color)),
+      sizes,
+    };
+  },
+
+  /** Приход: админ записывает, что поступило (тип, модель, цвет, размеры и количество) */
+  async merch_receive({ user, p }) {
+    need(user, "admin", "owner");
+    const kind = clean(p.kind), model = clean(p.model), color = clean(p.color);
+    if (!kind) fail("Укажите тип: футболка, худи…");
+    if (!model) fail("Укажите модель или принт");
+    if (!color) fail("Укажите цвет");
+    const items = (Array.isArray(p.items) ? p.items : []).map((x: any) => ({ size: clean(x.size, 12).toUpperCase(), qty: Math.round(Number(x.qty)) })).filter((x: any) => x.size && x.qty > 0);
+    if (!items.length) fail("Укажите количество хотя бы для одного размера");
+    if (items.some((x: any) => x.qty > 10000)) fail("Слишком большое количество");
+    if (new Set(items.map((x: any) => x.size)).size !== items.length) fail("Размер указан дважды");
+    // товар (тип + модель) — находим или создаём; цена продажи одна на модель, назначает фаундер
+    const { data: prods } = await db.from("products").select("*").eq("has_variants", true);
+    let pr = (prods ?? []).find((x: any) => eq(x.kind ?? "", kind) && eq(x.model ?? "", model));
+    let created = false;
+    if (!pr) {
+      const price = has(user, "owner") && p.price !== undefined && p.price !== "" ? nonNeg(p.price, "цена продажи") : 0;
+      const { data: ins, error } = await db.from("products").insert({ category: "merch", title: prodTitle(kind, model), kind, model, has_variants: true, price, active: price > 0, stock: 0 }).select("*").single();
+      if (error) throw error; pr = ins; created = true;
+    }
+    const { data: batch, error: be } = await db.from("merch_batches").insert({ product_id: pr.id, color, note: p.note ? clean(p.note, 300) : null, created_by: user.id }).select("id").single();
+    if (be) throw be;
+    await db.from("merch_batch_items").insert(items.map((x: any) => ({ batch_id: batch!.id, size: x.size, qty: x.qty })));
+    const { data: vs } = await db.from("merch_variants").select("id,color,size,qty").eq("product_id", pr.id);
+    for (const it of items) {
+      const v = (vs ?? []).find((x: any) => eq(x.color, color) && x.size === it.size);
+      if (v) await db.from("merch_variants").update({ qty: v.qty + it.qty }).eq("id", v.id);
+      else await db.from("merch_variants").insert({ product_id: pr.id, color: (vs ?? []).find((x: any) => eq(x.color, color))?.color ?? color, size: it.size, qty: it.qty });
+    }
+    await recomputeStock(pr.id);
+    {
+      const line = items.map((x: any) => `${x.size}×${x.qty}`).join(", ");
+      for (const o of await owners()) if (o !== user.id) await notifyUser(o, `📦 Приход мерча: <b>${esc(pr.title)}</b>, ${esc(color)}: ${line}.\nВнёс(ла): ${esc(uname(user))}. Нужна себестоимость — «Склад → Мерч → Приходы».${created && !(pr.price > 0) ? "\nНовая модель: назначьте цену продажи, пока она скрыта с витрины." : ""}`);
+    }
+    return { ok: true, batch_id: batch!.id, product_id: pr.id, new_model: created };
+  },
+
+  /** Склад мерча: остатки по цветам и размерам; себестоимость штуки видна только фаундеру */
+  async merch_stock({ user }) {
+    need(user, "admin", "owner");
+    const owner = has(user, "owner");
+    const { data: prods } = await db.from("products").select("*").eq("has_variants", true).order("created_at", { ascending: false });
+    const { data: vs } = await db.from("merch_variants").select("*");
+    return (prods ?? []).map((x: any) => ({
+      id: x.id, title: x.title, kind: x.kind, model: x.model, price: x.price, active: x.active, description: x.description, image_url: x.image_url,
+      stock: sum((vs ?? []).filter((v: any) => v.product_id === x.id).map((v: any) => v.qty)),
+      variants: (vs ?? []).filter((v: any) => v.product_id === x.id).sort((a: any, b: any) => a.color.localeCompare(b.color) || sizeKey(a.size) - sizeKey(b.size))
+        .map((v: any) => ({ id: v.id, color: v.color, size: v.size, qty: v.qty, cost: owner ? v.cost : undefined })),
+    }));
+  },
+
+  /** Ручная правка остатка (пересчёт на складе) */
+  async merch_variant_adjust({ user, p }) {
+    need(user, "admin", "owner");
+    const qty = Math.round(Number(p.qty));
+    if (!(qty >= 0) || qty > 100000) fail("Укажите количество");
+    const { data: v } = await db.from("merch_variants").select("id,product_id").eq("id", p.id).maybeSingle();
+    if (!v) fail("Позиция не найдена", 404);
+    await db.from("merch_variants").update({ qty }).eq("id", v!.id);
+    await recomputeStock(v!.product_id);
+    return { ok: true };
+  },
+
+  /** История приходов */
+  async merch_batches_list({ user, p }) {
+    need(user, "admin", "owner");
+    const owner = has(user, "owner");
+    const { data: bs } = await db.from("merch_batches").select("*").order("created_at", { ascending: false }).limit(Math.min(100, Number(p.limit) || 60));
+    const ids = (bs ?? []).map((b: any) => b.id);
+    const { data: its } = ids.length ? await db.from("merch_batch_items").select("*").in("batch_id", ids) : { data: [] };
+    const pids = [...new Set((bs ?? []).map((b: any) => b.product_id))];
+    const { data: prods } = pids.length ? await db.from("products").select("id,title").in("id", pids) : { data: [] };
+    const uids = [...new Set((bs ?? []).map((b: any) => b.created_by).filter(Boolean))] as string[];
+    const { data: us } = uids.length ? await db.from("users").select("id,first_name,last_name,username").in("id", uids) : { data: [] };
+    return (bs ?? []).map((b: any) => {
+      const items = (its ?? []).filter((i: any) => i.batch_id === b.id).sort((x: any, y: any) => sizeKey(x.size) - sizeKey(y.size));
+      const qty = sum(items.map((i: any) => i.qty));
+      return {
+        id: b.id, product_id: b.product_id, title: (prods ?? []).find((x: any) => x.id === b.product_id)?.title ?? "—", color: b.color, note: b.note, created_at: b.created_at,
+        author: uname((us ?? []).find((u: any) => u.id === b.created_by)), qty, has_cost: b.cost_total != null,
+        items: items.map((i: any) => ({ size: i.size, qty: i.qty, blank: owner ? i.blank_cost : undefined, print: owner ? i.print_cost : undefined, extra: owner ? i.extra_cost : undefined })),
+        cost_total: owner ? b.cost_total : undefined, cost_mode: owner ? b.cost_mode : undefined, unit: owner && b.cost_total != null && qty ? Math.round(b.cost_total / qty) : undefined,
+      };
+    });
+  },
+
+  /** Себестоимость партии (фаундер): общая сумма на всех, одна цена на размер или по каждому размеру. Сумма сама попадает в расходы «Изготовление мерча». */
+  async merch_cost_set({ user, p }) {
+    need(user, "owner");
+    const { data: b } = await db.from("merch_batches").select("*").eq("id", p.batch_id).maybeSingle();
+    if (!b) fail("Партия не найдена", 404);
+    const { data: its } = await db.from("merch_batch_items").select("*").eq("batch_id", b!.id);
+    const n = sum((its ?? []).map((i: any) => i.qty));
+    const mode = ["same", "lump", "sizes"].includes(p.mode) ? p.mode : "sizes";
+    const extra = nonNeg(p.extra_total, "доставка и прочее");
+    const per = new Map<string, { blank: number; print: number }>();
+    let total = extra;
+    if (mode === "lump") {
+      const bt = nonNeg(p.blank_total, "сумма за изделия"), pt = nonNeg(p.print_total, "сумма за печать");
+      for (const i of its ?? []) per.set(i.size, { blank: Math.round(bt / n), print: Math.round(pt / n) });
+      total += bt + pt;
+    } else if (mode === "same") {
+      const bc = nonNeg(p.blank, "изделие за штуку"), pc = nonNeg(p.print, "печать за штуку");
+      for (const i of its ?? []) per.set(i.size, { blank: bc, print: pc });
+      total += n * (bc + pc);
+    } else {
+      const rows = Array.isArray(p.items) ? p.items : [];
+      for (const i of its ?? []) {
+        const r = rows.find((x: any) => String(x.size).toUpperCase() === i.size) ?? {};
+        const bc = nonNeg(r.blank, `изделие ${i.size}`), pc = nonNeg(r.print, `печать ${i.size}`);
+        per.set(i.size, { blank: bc, print: pc });
+        total += i.qty * (bc + pc);
+      }
+    }
+    if (!(total > 0)) fail("Укажите стоимость");
+    const extraPer = n ? Math.round(extra / n) : 0;
+    for (const i of its ?? []) {
+      const c = per.get(i.size)!;
+      await db.from("merch_batch_items").update({ blank_cost: c.blank, print_cost: c.print, extra_cost: extraPer }).eq("id", i.id);
+    }
+    await db.from("merch_batches").update({ cost_total: total, cost_mode: mode, cost_set_by: user.id, cost_set_at: new Date().toISOString() }).eq("id", b!.id);
+    // себестоимость штуки в остатках (по последней партии этого цвета и размера)
+    const { data: vs } = await db.from("merch_variants").select("id,color,size").eq("product_id", b!.product_id);
+    for (const i of its ?? []) {
+      const v = (vs ?? []).find((x: any) => eq(x.color, b!.color) && x.size === i.size);
+      const c = per.get(i.size)!;
+      if (v) await db.from("merch_variants").update({ cost: c.blank + c.print + extraPer }).eq("id", v.id);
+    }
+    // расход «Изготовление мерча» на дату прихода
+    const { data: pr } = await db.from("products").select("title").eq("id", b!.product_id).maybeSingle();
+    const row = { category: "merch", amount: total, spent_on: local(new Date(b!.created_at)).date, title: `Партия: ${pr?.title ?? "мерч"}, ${b!.color} (${n} шт)`, note: "Из себестоимости партии" };
+    const { data: ex } = await db.from("expenses").select("id").eq("batch_id", b!.id).maybeSingle();
+    if (ex) await db.from("expenses").update(row).eq("id", ex.id);
+    else await db.from("expenses").insert({ ...row, created_by: user.id, batch_id: b!.id });
+    return { ok: true, total, unit: n ? Math.round(total / n) : 0, amount: total };
+  },
+};

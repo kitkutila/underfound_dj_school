@@ -330,7 +330,11 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!(price >= 0)) fail("Укажите цену");
     const patch: Record<string, unknown> = { title: title.slice(0, 120), description: p.description ? String(p.description).slice(0, 1000) : null, price: Math.round(price), image_url: p.image_url ? String(p.image_url).slice(0, 500) : null, active: p.active !== false };
     patch.stock = p.stock === "" || p.stock == null ? null : Math.max(0, Math.round(Number(p.stock)));
-    if (p.id) { await db.from("products").update(patch).eq("id", p.id); return { ok: true }; }
+    if (p.id) {
+      const { data: cur } = await db.from("products").select("has_variants").eq("id", p.id).maybeSingle();
+      if (cur?.has_variants) delete patch.stock; // остаток таких товаров считается по размерам
+      await db.from("products").update(patch).eq("id", p.id); return { ok: true };
+    }
     if (!["merch", "shop"].includes(p.category)) fail("Неверная категория");
     await db.from("products").insert({ ...patch, category: p.category });
     return { ok: true };
@@ -357,6 +361,7 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async expense_upsert({ user, p }) {
     need(user, "admin", "owner");
     if (p.id && !has(user, "owner")) fail("Менять записи может только фаундер", 403);
+    if (p.id) { const { data: ob } = await db.from("expenses").select("batch_id").eq("id", p.id).maybeSingle(); if (ob?.batch_id) fail("Это затрата из партии мерча: меняйте себестоимость в «Склад → Мерч → Приходы»"); }
     if (!EXP_CATS.includes(p.category)) fail("Неверная категория");
     const amount = Math.round(Number(p.amount));
     if (!(amount > 0)) fail("Укажите сумму");
@@ -379,6 +384,8 @@ export const finActions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async expense_delete({ user, p }) {
     need(user, "owner");
+    const { data: ob } = await db.from("expenses").select("batch_id").eq("id", p.id).maybeSingle();
+    if (ob?.batch_id) fail("Это затрата из партии мерча: меняйте себестоимость в «Склад → Мерч → Приходы»");
     await db.from("expenses").delete().eq("id", p.id); return { ok: true };
   },
   /** Фаундер отмечает, что вернул деньги тому, кто заплатил из личных */

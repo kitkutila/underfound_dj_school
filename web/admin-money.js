@@ -127,8 +127,8 @@ async function costsExpenses(box, sid) {
     <p class="small muted">${cfg.hint} Запись хранит, кто её внёс; чек прикладывайте, если он есть. Подписки и хостинг вносите в день списания.</p>
     ${missing ? `<div class="card" style="border-color:#4d3a1a"><p>За ${monthName(ym)} коммунальные услуги ещё не внесены.</p></div>` : ""}
     <button class="btn primary" id="add">+ Добавить</button>
-    ${list.map((x) => `<div class="card ${owner ? "tap" : ""}" data-e="${x.id}"><div class="row between"><b>${esc(x.title || cfg.title)}</b><b>${money(x.amount)}</b></div>
-      <p class="small muted">${fdate(x.spent_on)}${EQ_TAG[x.category] ? ` · <span class="chip acc">${EQ_TAG[x.category]}</span>` : ""}${x.note ? " · " + esc(x.note) : ""}${x.author ? " · внёс: " + esc(x.author) : ""}</p>
+    ${list.map((x) => `<div class="card ${owner && !x.batch_id ? "tap" : ""}" data-e="${x.id}"><div class="row between"><b>${esc(x.title || cfg.title)}</b><b>${money(x.amount)}</b></div>
+      <p class="small muted">${fdate(x.spent_on)}${EQ_TAG[x.category] ? ` · <span class="chip acc">${EQ_TAG[x.category]}</span>` : ""}${x.note ? " · " + esc(x.note) : ""}${x.author ? " · внёс: " + esc(x.author) : ""}${x.batch_id ? ` · <span class="chip acc">из партии мерча</span>` : ""}</p>
       ${x.payer ? `<p class="small"><span class="chip acc">из личных: ${esc(x.payer)}</span> ${x.reimbursed_at ? `<span class="chip ok">возвращено</span>` : `<span class="muted">ждёт возврата</span>`}</p>` : ""}
       <div class="row wrap">${x.has_receipt ? `<button class="btn sm" data-erc="${x.id}">Чек</button>` : ""}
       ${owner && x.payer && !x.reimbursed_at ? `<button class="btn sm primary" data-rb="${x.id}">Деньги возвращены</button>` : ""}</div></div>`).join("") || (missing ? "" : empty("Записей за этот месяц нет."))}`;
@@ -163,7 +163,7 @@ async function costsExpenses(box, sid) {
     });
   };
   q(box, "#add").onclick = () => form(null);
-  box.querySelectorAll("[data-e]").forEach((c) => c.onclick = (ev) => { if (owner && !ev.target.closest("button")) form(list.find((x) => x.id === c.dataset.e)); });
+  box.querySelectorAll("[data-e]").forEach((c) => c.onclick = (ev) => { const ex = list.find((x) => x.id === c.dataset.e); if (owner && !(ex && ex.batch_id) && !ev.target.closest("button")) form(list.find((x) => x.id === c.dataset.e)); });
   box.querySelectorAll("[data-erc]").forEach((b) => b.onclick = async () => { const r = await run(() => api("expense_receipt_url", { id: b.dataset.erc })); if (r) openUrl(r.url); });
   box.querySelectorAll("[data-rb]").forEach((b) => b.onclick = async () => { await run(() => api("expense_reimburse", { id: b.dataset.rb }), "Отмечено"); renderAdmin(); });
 }

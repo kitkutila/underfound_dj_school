@@ -73,30 +73,141 @@ function productForm(x, category) {
     <label>Описание</label><textarea id="d">${esc(x ? x.description || "" : "")}</textarea>
     <label>Цена, ₸</label><input id="p" type="number" value="${x ? x.price : ""}">
     <label>Ссылка на фото (необязательно)</label><input id="i" value="${esc(x ? x.image_url || "" : "")}" placeholder="https://…">
-    <label>Остаток, шт. (пусто — не учитывать)</label><input id="s" type="number" min="0" value="${x && x.stock != null ? x.stock : ""}">
-    <p class="small muted">Остаток уменьшается сам, когда вы подтверждаете оплату. При нуле товар скрывается из витрины.</p>
+    ${x && x.has_variants ? `<p class="small muted">Остаток считается по цветам и размерам — он меняется приходами и продажами. Цена одна на всю модель.</p>` : `<label>Остаток, шт. (пусто — не учитывать)</label><input id="s" type="number" min="0" value="${x && x.stock != null ? x.stock : ""}">
+    <p class="small muted">Остаток уменьшается сам, когда вы подтверждаете оплату. При нуле товар скрывается из витрины.</p>`}
     <label class="check"><input type="checkbox" id="a" ${!x || x.active ? "checked" : ""}> Показывать на витрине</label>
     <button class="btn primary" id="go">Сохранить</button>`, (el) => {
     q(el, "#go").onclick = async () => {
-      await run(() => api("product_upsert", { id: x && x.id, category, title: val(el, "#n"), description: val(el, "#d"), price: val(el, "#p"), image_url: val(el, "#i"), stock: val(el, "#s"), active: q(el, "#a").checked }), "Сохранено");
+      await run(() => api("product_upsert", { id: x && x.id, category, title: val(el, "#n"), description: val(el, "#d"), price: val(el, "#p"), image_url: val(el, "#i"), stock: q(el, "#s") ? val(el, "#s") : undefined, active: q(el, "#a").checked }), "Сохранено");
       closeSheet(); renderAdmin();
     };
   });
 }
 async function stockProducts(box, category) {
-  const [items, pays] = await Promise.all([api("products_admin", { category }), api("payments_list", { purpose: "product", statuses: ["pending", "awaiting_receipt", "rejected"] })]);
+  const [all, pays] = await Promise.all([api("products_admin", { category }), api("payments_list", { purpose: "product", statuses: ["pending", "awaiting_receipt", "rejected"] })]);
+  const items = all.filter((x) => !x.has_variants);
   const orders = pays.filter((p) => p.product && p.product.category === category);
-  box.innerHTML = `<button class="btn primary" id="add">+ ${category === "merch" ? "Добавить мерч" : "Добавить товар"}</button>
+  const merchHtml = category === "merch" ? await merchBlock() : "";
+  box.innerHTML = `${merchHtml}<button class="btn ${category === "merch" ? "" : "primary"}" id="add">+ ${category === "merch" ? "Добавить товар без размеров" : "Добавить товар"}</button>
     ${section("Заказы: проверить оплату", orders.map((p) => `<div class="card"><div class="row between"><b>${esc(p.product.title)}</b><span>${money(p.amount)}</span></div>
-      <p>${esc(uname(p.user))}${ulink(p.user)}${p.user && p.user.phone ? " · " + esc(p.user.phone) : ""}</p><p class="small muted">${fdt(p.created_at)}</p>${payActions(p)}</div>`).join(""), orders.length)}
-    <h3 style="margin-top:16px">${category === "merch" ? "Мерч" : "Оборудование на продажу"} <span class="muted">${items.length}</span></h3>
+      <p>${esc(uname(p.user))}${ulink(p.user)}${p.user && p.user.phone ? " · " + esc(p.user.phone) : ""}</p>${p.variant ? `<p class="small">Цвет: <b>${esc(p.variant.color)}</b> · размер: <b>${esc(p.variant.size)}</b></p>` : ""}<p class="small muted">${fdt(p.created_at)}</p>${payActions(p)}</div>`).join(""), orders.length)}
+    <h3 style="margin-top:16px">${category === "merch" ? "Товары без размеров" : "Оборудование на продажу"} <span class="muted">${items.length}</span></h3>
     ${items.map((x) => `<div class="card"><div class="row between"><b>${esc(x.title)}</b><span>${money(x.price)}</span></div>
       ${x.description ? `<p class="small muted">${esc(x.description)}</p>` : ""}
       <p class="small">${x.stock == null ? "Остаток не учитывается" : x.stock > 0 ? `В наличии: <b>${x.stock}</b> шт.` : `<span style="color:var(--danger)">Закончился — скрыт с витрины</span>`}${x.active ? "" : ' · <span class="chip">скрыт</span>'}</p>
       <button class="btn sm ghost" data-pe="${x.id}">Изменить</button></div>`).join("") || empty("Пока ничего нет. Добавьте первую позицию — она появится у резидентов на витрине.")}`;
   q(box, "#add").onclick = () => productForm(null, category);
-  box.querySelectorAll("[data-pe]").forEach((b) => b.onclick = () => productForm(items.find((x) => x.id === b.dataset.pe), category));
+  box.querySelectorAll("[data-pe]").forEach((b) => b.onclick = () => productForm(all.find((x) => x.id === b.dataset.pe), category));
   bindPayActions(box);
+  if (category === "merch") bindMerch(box);
+}
+
+// ---------- МЕРЧ: приходы, остатки по размерам, себестоимость ----------
+let MERCH = null;
+async function merchBlock() {
+  const [stock, batches] = await Promise.all([api("merch_stock"), api("merch_batches_list", {})]);
+  MERCH = { stock, batches };
+  const F = isOwner();
+  const byColor = (x) => { const m = new Map(); x.variants.forEach((v) => { if (!m.has(v.color)) m.set(v.color, []); m.get(v.color).push(v); }); return [...m.entries()]; };
+  const items = (b) => b.items.map((i) => `${esc(i.size)}×${i.qty}`).join(" · ");
+  return `<div class="row wrap"><button class="btn primary" id="mrAdd">+ Приход</button></div>
+    <h3 style="margin-top:14px">Склад мерча <span class="muted">${stock.length}</span></h3>
+    ${stock.map((x) => `<details class="card" data-k="mr-${x.id}" ${isOpen("mr-" + x.id) ? "open" : ""}><summary>${esc(x.title)} · ${money(x.price)} · <b>${x.stock} шт.</b>${x.active ? "" : ' <span class="chip warn">скрыт</span>'}</summary>
+      ${byColor(x).map(([c, vs]) => `<div class="list-item"><b>${esc(c)}</b><div class="row wrap" style="margin-top:6px">${vs.map((v) => `<button class="btn sm ${v.qty ? "" : "ghost"}" data-va="${v.id}">${esc(v.size)}: <b>${v.qty}</b></button>`).join("")}</div></div>`).join("")}
+      ${F ? `<button class="btn sm ghost" data-pe="${x.id}" data-var="1">Цена и показ на витрине</button>` : ""}
+      ${!x.active && !F ? `<p class="small muted">Цену продажи назначает фаундер.</p>` : ""}</details>`).join("") || empty("Приходов пока не было. Нажмите «+ Приход».")}
+    <h3 style="margin-top:14px">Приходы <span class="muted">${batches.length}</span></h3>
+    ${batches.slice(0, 30).map((b) => `<div class="card"><div class="row between"><b>${esc(b.title)} · ${esc(b.color)}</b><span>${b.qty} шт.</span></div>
+      <p class="small muted">${fdt(b.created_at)} · внёс: ${esc(b.author)}${b.note ? " · " + esc(b.note) : ""}</p><p class="small">${items(b)}</p>
+      ${F ? (b.has_cost ? `<p class="small"><span class="chip ok">Себестоимость ${money(b.unit)} / шт.</span> <span class="muted">партия ${money(b.cost_total)}</span></p><button class="btn sm ghost" data-bc="${b.id}">Изменить себестоимость</button>` : `<button class="btn sm primary" data-bc="${b.id}">Ввести себестоимость</button>`)
+        : `<p class="small">${b.has_cost ? `<span class="chip ok">себестоимость внесена</span>` : `<span class="chip warn">ждёт себестоимости от фаундера</span>`}</p>`}</div>`).join("") || ""}`;
+}
+function bindMerch(box) {
+  q(box, "#mrAdd").onclick = () => receiveSheet();
+  box.querySelectorAll("[data-va]").forEach((b) => b.onclick = () => {
+    const v = MERCH.stock.flatMap((x) => x.variants.map((y) => ({ ...y, title: MERCH.stock.find((s) => s.id === x.id).title }))).find((y) => y.id === b.dataset.va);
+    sheet(`<h2>Остаток</h2><p>${esc(v.title)} · ${esc(v.color)} · ${esc(v.size)}</p>${v.cost != null ? `<p class="small muted">Себестоимость штуки: ${money(v.cost)}</p>` : ""}
+      <label>Сколько сейчас на складе</label><input id="qq" type="number" min="0" value="${v.qty}">
+      <p class="small muted">Используйте, если пересчитали склад и цифры разошлись. Новые поступления вносите через «+ Приход».</p>
+      <button class="btn primary" id="go">Сохранить</button>`, (el) => {
+      q(el, "#go").onclick = async () => { await run(() => api("merch_variant_adjust", { id: v.id, qty: val(el, "#qq") }), "Сохранено"); closeSheet(); renderAdmin(); };
+    });
+  });
+  box.querySelectorAll("[data-bc]").forEach((b) => b.onclick = () => costSheet(MERCH.batches.find((x) => x.id === b.dataset.bc)));
+}
+/** Приход: тип, цвет и модель выбираются из имеющихся или вводятся новыми; размеры — количество на каждый */
+async function receiveSheet(preset) {
+  const o = await api("merch_options");
+  const pr = preset || {}, F = isOwner();
+  const dl = (id, xs) => `<datalist id="${id}">${xs.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>`;
+  sheet(`<h2>Приход мерча</h2>
+    <label>Тип</label><input id="mk" list="dlk" value="${esc(pr.kind || "")}" placeholder="Футболка, Худи…" autocomplete="off">${dl("dlk", o.kinds)}
+    <label>Модель / принт</label><input id="mm" list="dlm" value="${esc(pr.model || "")}" placeholder="Большой лого, литка…" autocomplete="off"><span id="dlmw"></span>
+    <label>Цвет</label><input id="mc" list="dlc" value="" placeholder="Чёрный, белый…" autocomplete="off">${dl("dlc", o.colors)}
+    <label>Сколько штук каждого размера</label>
+    <div class="grid2">${o.sizes.map((s) => `<div class="row between" style="gap:8px"><b style="min-width:44px">${esc(s)}</b><input type="number" min="0" inputmode="numeric" data-sz="${esc(s)}" placeholder="0"></div>`).join("")}</div>
+    <p class="small muted">Пустые размеры пропускаются. Нужен другой размер — впишите его: <input id="nsz" placeholder="например, 3XL" style="width:120px"> <button class="btn sm ghost" id="nszb">Добавить</button></p>
+    ${F ? `<label>Цена продажи модели, ₸ (для новой модели)</label><input id="mp" type="number" min="0" placeholder="Оставьте пустым, если модель уже есть">` : `<p class="small muted">Цену продажи для новой модели назначает фаундер.</p>`}
+    <label>Заметка (необязательно)</label><input id="mn" placeholder="Поставщик, комментарий">
+    <button class="btn primary" id="go">Записать приход</button><button class="btn ghost" id="go2">Записать и добавить ещё цвет</button>`, (el) => {
+    const upd = () => { const k = val(el, "#mk").toLowerCase(); q(el, "#dlmw").innerHTML = dl("dlm", o.models.filter((m) => !k || (m.kind || "").toLowerCase() === k).map((m) => m.model)); };
+    q(el, "#mk").oninput = upd; upd();
+    q(el, "#nszb").onclick = () => {
+      const s = val(el, "#nsz").trim().toUpperCase(); if (!s || el.querySelector(`[data-sz="${CSS.escape(s)}"]`)) return;
+      const d = document.createElement("div"); d.className = "row between"; d.style.gap = "8px"; d.innerHTML = `<b style="min-width:44px">${esc(s)}</b><input type="number" min="0" inputmode="numeric" data-sz="${esc(s)}" placeholder="0">`;
+      el.querySelector(".grid2").appendChild(d); q(el, "#nsz").value = "";
+    };
+    const save = async (again) => {
+      const items = [...el.querySelectorAll("[data-sz]")].map((i) => ({ size: i.dataset.sz, qty: Number(i.value) })).filter((x) => x.qty > 0);
+      const p = { kind: val(el, "#mk"), model: val(el, "#mm"), color: val(el, "#mc"), items, note: val(el, "#mn") };
+      const pe = q(el, "#mp"); if (pe && pe.value !== "") p.price = pe.value;
+      const r = await run(() => api("merch_receive", p), "Приход записан");
+      if (!r) return;
+      closeSheet(); renderAdmin();
+      if (again) setTimeout(() => receiveSheet({ kind: p.kind, model: p.model }), 150);
+    };
+    q(el, "#go").onclick = () => save(false); q(el, "#go2").onclick = () => save(true);
+  });
+}
+/** Калькулятор себестоимости партии: одна цена, общая сумма или по размерам */
+function costSheet(b) {
+  const n = b.qty, per = (s, k) => (b.items.find((i) => i.size === s) || {})[k];
+  const mode0 = b.cost_mode || "same";
+  const num = (el, sel) => Math.max(0, Number(val(el, sel)) || 0);
+  sheet(`<div id="cw"><h2>Себестоимость партии</h2><p class="muted small">${esc(b.title)} · ${esc(b.color)} · ${n} шт.</p>
+    <div class="seg" id="cm">${[["same", "Одна цена"], ["lump", "Общая сумма"], ["sizes", "По размерам"]].map(([k, l]) => `<button data-m="${k}" class="${mode0 === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div id="m-same"><p class="small muted">Цена одна на все размеры.</p>
+      <label>Изделие, ₸ за штуку</label><input id="sb" type="number" min="0" value="${per(b.items[0].size, "blank") ?? ""}">
+      <label>Печать, ₸ за штуку</label><input id="sp" type="number" min="0" value="${per(b.items[0].size, "print") ?? ""}"></div>
+    <div id="m-lump"><p class="small muted">Сколько заплатили за всю партию целиком — разделим на ${n} шт.</p>
+      <label>За все изделия, ₸</label><input id="lb" type="number" min="0">
+      <label>За всю печать, ₸</label><input id="lp" type="number" min="0"></div>
+    <div id="m-sizes"><p class="small muted">У каждого размера своя цена изделия и печати.</p>
+      ${b.items.map((i) => `<div class="list-item"><b>${esc(i.size)}</b> <span class="muted small">× ${i.qty}</span><div class="grid2"><div><label>Изделие</label><input type="number" min="0" data-zb="${esc(i.size)}" value="${i.blank ?? ""}"></div><div><label>Печать</label><input type="number" min="0" data-zp="${esc(i.size)}" value="${i.print ?? ""}"></div></div></div>`).join("")}</div>
+    <label>Доставка и прочее на всю партию, ₸ (необязательно)</label><input id="ex" type="number" min="0" value="${(b.items[0].extra || 0) * n || ""}">
+    <div class="stat" style="margin-top:10px"><span class="muted small">Итого за партию · себестоимость штуки</span><b id="sum">—</b></div>
+    <p class="small muted">Сумма сама попадёт в расходы «Изготовление мерча» на дату прихода.</p>
+    <button class="btn primary" id="go">Сохранить</button></div>`, (el) => {
+    let mode = mode0;
+    const calc = () => {
+      const ex = num(el, "#ex"); let tot = ex;
+      if (mode === "same") tot += n * (num(el, "#sb") + num(el, "#sp"));
+      else if (mode === "lump") tot += num(el, "#lb") + num(el, "#lp");
+      else tot += b.items.reduce((s, i) => s + i.qty * ((Number(q(el, `[data-zb="${CSS.escape(i.size)}"]`).value) || 0) + (Number(q(el, `[data-zp="${CSS.escape(i.size)}"]`).value) || 0)), 0);
+      q(el, "#sum").textContent = `${money(tot)} · ${n ? money(Math.round(tot / n)) : "—"} / шт.`; return tot;
+    };
+    const show = () => { ["same", "lump", "sizes"].forEach((k) => q(el, "#m-" + k).style.display = k === mode ? "" : "none"); el.querySelectorAll("#cm [data-m]").forEach((x) => x.classList.toggle("on", x.dataset.m === mode)); calc(); };
+    el.querySelectorAll("#cm [data-m]").forEach((x) => x.onclick = () => { mode = x.dataset.m; show(); });
+    q(el, "#cw").addEventListener("input", calc); show();
+    q(el, "#go").onclick = async () => {
+      const p = { batch_id: b.id, mode, extra_total: num(el, "#ex") };
+      if (mode === "same") { p.blank = num(el, "#sb"); p.print = num(el, "#sp"); }
+      else if (mode === "lump") { p.blank_total = num(el, "#lb"); p.print_total = num(el, "#lp"); }
+      else p.items = b.items.map((i) => ({ size: i.size, blank: Number(q(el, `[data-zb="${CSS.escape(i.size)}"]`).value) || 0, print: Number(q(el, `[data-zp="${CSS.escape(i.size)}"]`).value) || 0 }));
+      if (!calc()) return toast("Укажите стоимость", true);
+      await run(() => api("merch_cost_set", p), "Себестоимость сохранена"); closeSheet(); renderAdmin();
+    };
+  });
 }
 
 // ---------- КОМАНДА ----------

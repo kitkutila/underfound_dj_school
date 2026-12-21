@@ -67,6 +67,9 @@ const AUDIT: Record<string, Rule> = {
   profile_email_verify: { cat: "reg", label: "Подтверждена почта в профиле" },
   // Товары
   product_buy: { cat: "shop", label: ({ p }) => `Покупка товара${p.qty > 1 ? ` ×${p.qty}` : ""}` },
+  merch_receive: { cat: "shop", label: ({ p }) => `Приход мерча: ${p.kind ?? ""} ${p.color ?? ""}`.trim() },
+  merch_cost_set: { cat: "shop", label: "Введена себестоимость партии мерча" },
+  merch_variant_adjust: { cat: "shop", label: "Поправлен остаток мерча" },
   product_upsert: { cat: "shop", label: ({ p }) => (p.id ? "Изменён товар" : "Добавлен товар") },
   // Сертификаты
   cert_buy: { cat: "certs", label: "Куплен сертификат" },

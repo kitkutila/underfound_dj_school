@@ -7,6 +7,7 @@ import { handleBot } from "./bot.ts";
 import { handleCron } from "./cron.ts";
 import { finActions, payrollFor } from "./fin.ts";
 import { payoutActions } from "./payouts.ts";
+import { merchActions, recomputeStock } from "./merch.ts";
 import { peopleActions } from "./people.ts";
 import { profileActions } from "./profile.ts";
 import { publicActions, sessionUser } from "./auth.ts";
@@ -581,14 +582,25 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
   async products_list() {
     const { data } = await db.from("products").select("*").eq("active", true).or("stock.is.null,stock.gt.0").order("category").order("sort");
-    return data;
+    const vids = (data ?? []).filter((x: any) => x.has_variants).map((x: any) => x.id);
+    const { data: vs } = vids.length ? await db.from("merch_variants").select("id,product_id,color,size,qty").in("product_id", vids).gt("qty", 0) : { data: [] };
+    return (data ?? []).map((x: any) => x.has_variants ? { ...x, variants: (vs ?? []).filter((v: any) => v.product_id === x.id) } : x);
   },
   async product_buy({ user, p }) {
     const { data: pr } = await db.from("products").select("*").eq("id", p.id).eq("active", true).maybeSingle();
     if (!pr) fail("Товар не найден");
     const qty = Math.max(1, Math.min(20, Number(p.qty) || 1));
+    let variant: any = null;
+    if (pr.has_variants) {
+      const { data: v } = await db.from("merch_variants").select("*").eq("id", p.variant_id ?? "").eq("product_id", pr.id).maybeSingle();
+      if (!v) fail("Выберите цвет и размер");
+      if (v.qty < qty) fail("Этого размера уже нет в наличии");
+      variant = v;
+    }
     const pay = await createPayment(user.id, "product", pr.price * qty, pr.id);
-    await notifyStaff(`🛍 Заказ: <b>${esc(pr.title)}</b> × ${qty} = ${(pr.price * qty).toLocaleString("ru-RU")} ₸\n${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nОжидаем оплату.`, "order", `pay:${pay.id}`);
+    if (variant) await db.from("payments").update({ variant_id: variant.id }).eq("id", pay.id);
+    const label = variant ? `${pr.title}, ${variant.color}, ${variant.size}` : pr.title;
+    await notifyStaff(`🛍 Заказ: <b>${esc(label)}</b> × ${qty} = ${(pr.price * qty).toLocaleString("ru-RU")} ₸\n${esc(uname(user))} ${user.username ? "@" + esc(user.username) : ""}\nОжидаем оплату.`, "order", `pay:${pay.id}`);
     return { payment: pay };
   },
   async cert_view({ user, p }) {
@@ -1092,7 +1104,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (p.purpose !== "product") return data;
     const ids = (data ?? []).map((x: any) => x.ref_id).filter(Boolean);
     const { data: prs } = ids.length ? await db.from("products").select("id,title,category").in("id", ids) : { data: [] };
-    return (data ?? []).map((x: any) => ({ ...x, product: (prs ?? []).find((y: any) => y.id === x.ref_id) ?? null }));
+    const vids = (data ?? []).map((x: any) => x.variant_id).filter(Boolean);
+    const { data: vs } = vids.length ? await db.from("merch_variants").select("id,color,size").in("id", vids) : { data: [] };
+    return (data ?? []).map((x: any) => ({ ...x, product: (prs ?? []).find((y: any) => y.id === x.ref_id) ?? null, variant: (vs ?? []).find((v: any) => v.id === x.variant_id) ?? null }));
   },
   /** Чек к записи о затрате: прикрепляет тот, кто внёс запись, или фаундер */
   async expense_receipt_set({ user, p }) {
@@ -1140,8 +1154,15 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       msg += ` Бронь студии ${fmtDateTime(r.starts_at)} подтверждена.`;
     } else if (pay.purpose === "product") {
       const { data: pr } = await db.from("products").select("title,price,stock").eq("id", pay.ref_id).maybeSingle();
-      if (pr && pr.stock != null) await db.from("products").update({ stock: Math.max(0, pr.stock - Math.max(1, Math.round(pay.amount / Math.max(1, pr.price)))) }).eq("id", pay.ref_id);
-      msg += ` Заказ «${esc(pr?.title ?? "товар")}» подтверждён — заберите его в студии.`;
+      let vlabel = "";
+      if (pay.variant_id) {
+        const { data: v } = await db.from("merch_variants").select("id,color,size,qty").eq("id", pay.variant_id).maybeSingle();
+        if (v) {
+          await db.from("merch_variants").update({ qty: Math.max(0, v.qty - Math.max(1, Math.round(pay.amount / Math.max(1, pr?.price ?? 1)))) }).eq("id", v.id);
+          await recomputeStock(pay.ref_id); vlabel = `, ${v.color}, ${v.size}`;
+        }
+      } else if (pr && pr.stock != null) await db.from("products").update({ stock: Math.max(0, pr.stock - Math.max(1, Math.round(pay.amount / Math.max(1, pr.price)))) }).eq("id", pay.ref_id);
+      msg += ` Заказ «${esc(pr?.title ?? "товар")}${esc(vlabel)}» подтверждён — заберите его в студии.`;
     } else if (pay.purpose === "certificate") {
       const code = genCode();
       const exp = addDays(local(new Date()).date, 180);
@@ -1332,7 +1353,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   },
 };
 
-Object.assign(actions, finActions, payoutActions, peopleActions, profileActions);
+Object.assign(actions, finActions, payoutActions, merchActions, peopleActions, profileActions);
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions };
 Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }));
 

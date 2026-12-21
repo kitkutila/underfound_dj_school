@@ -15,14 +15,17 @@ export const lessonStudio = (s: any) => Number(s?.prices?.lesson_studio ?? 20000
 /** Цена частного урока = гонорар преподавателя + студия */
 export const privatePrice = (s: any, t?: any) => privateFee(s, t) + lessonStudio(s);
 
-/** Скидка на аренду в зависимости от числа часов: 2–3 ч, 4–6 ч, 7–12 ч */
-export function tierPct(s: any, hours: number): number {
+/** Ставка за час при аренде от 3 часов: 3–5 ч, 6–9 ч, 10–12 ч (действует на ВСЕ часы, в том числе первый и второй) */
+export function rentRate(s: any, hours: number): number {
   const p = s?.prices ?? {};
-  return hours >= 7 ? Number(p.disc_7_12 ?? 30) : hours >= 4 ? Number(p.disc_4_6 ?? 20) : hours >= 2 ? Number(p.disc_2_3 ?? 10) : 0;
+  return hours >= 10 ? Number(p.rate_10_12 ?? 7500) : hours >= 6 ? Number(p.rate_6_9 ?? 8000) : Number(p.rate_3_5 ?? 9000);
 }
-/** Аренда студии на n часов: n × цена часа, минус скидка за длительность */
+/** Аренда студии на n часов: 1 ч — своя цена, 2 ч — своя цена, от 3 ч — часы × ставка диапазона */
 export function rentalPrice(s: any, hours: number): number {
-  return Math.round(hours * Number(s?.prices?.rental_hour ?? 0) * (1 - tierPct(s, hours) / 100));
+  const p = s?.prices ?? {};
+  if (hours <= 1) return Math.round(hours * Number(p.rental_hour ?? 15000));
+  if (hours === 2) return Number(p.rental_2h ?? 20000);
+  return Math.round(hours * rentRate(s, hours));
 }
 /** Число из разового правила: пусто → null, неверное → ошибка текстом */
 export function ruleNum(v: unknown, max: number, what: string): number | null {

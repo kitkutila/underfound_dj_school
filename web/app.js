@@ -51,9 +51,9 @@ const setSession = (t) => { try { if (t) localStorage.setItem(SESSION_KEY, t); e
 let inflight = 0;
 function busy(d) { inflight = Math.max(0, inflight + d); document.documentElement.classList.toggle("busy", inflight > 0); }
 // Аренда: n часов × цена часа, скидка за длительность (2–3 ч, 4–6 ч, 7–12 ч), как на сервере
-const rentTier = (n) => { const p = S.settings.prices; return n >= 7 ? (p.disc_7_12 ?? 30) : n >= 4 ? (p.disc_4_6 ?? 20) : n >= 2 ? (p.disc_2_3 ?? 10) : 0; };
-const rentSum = (n) => Math.round(n * S.settings.prices.rental_hour * (1 - rentTier(n) / 100));
-const rentTiersTxt = () => { const p = S.settings.prices; return `Скидка за длительность: 2–3 ч −${p.disc_2_3 ?? 10}%, 4–6 ч −${p.disc_4_6 ?? 20}%, 7–12 ч −${p.disc_7_12 ?? 30}%.`; };
+const rentRate = (n) => { const p = S.settings.prices; return n >= 10 ? (p.rate_10_12 ?? 7500) : n >= 6 ? (p.rate_6_9 ?? 8000) : (p.rate_3_5 ?? 9000); };
+const rentSum = (n) => { const p = S.settings.prices; return n <= 1 ? Math.round(n * (p.rental_hour ?? 15000)) : n === 2 ? (p.rental_2h ?? 20000) : Math.round(n * rentRate(n)); };
+const rentTiersTxt = () => { const p = S.settings.prices; return `1 ч — ${money(p.rental_hour)}, 2 ч — ${money(p.rental_2h ?? 20000)}; от 3 ч час дешевле: 3–5 ч — ${money(p.rate_3_5 ?? 9000)}/час, 6–9 ч — ${money(p.rate_6_9 ?? 8000)}/час, 10–12 ч — ${money(p.rate_10_12 ?? 7500)}/час.`; };
 async function api(action, params = {}) {
   const headers = { "content-type": "application/json" };
   if (inTg()) headers["x-init-data"] = tg.initData; else if (getSession()) headers["x-session"] = getSession();
@@ -273,7 +273,7 @@ async function renderHome() {
       ${tile("trial", "trial", "Пробный урок", money(p.lesson * p.trial_pct / 100), "primary")}
       ${tile("sub", "sub", "Абонемент", `8 уроков · ${money(p.subscription)}`)}
       ${tile("weekend", "weekend", "Урок в выходной", `от ${money(p.weekend_lesson)}`)}
-      ${tile("rent", "rent", "Аренда студии", `${money(p.rental_hour)} / час`)}
+      ${tile("rent", "rent", "Аренда студии", `от ${money(p.rate_10_12 ?? 7500)} / час`)}
     </div>
     <div class="card row between" id="giftcard"><div class="row" style="gap:12px"><span class="gift">${svg(ICON.gift)}</span><div><b>Подарочный сертификат</b><div class="small muted">Подарите урок или любую сумму</div></div></div><button class="btn sm primary" id="certbuy">Купить</button></div>
     ${links.length || s.school.address ? `<h2>Контакты</h2>` : ""}
@@ -392,7 +392,7 @@ async function renderShop() {
   const merch = products.filter((x) => x.category === "merch"), shop = products.filter((x) => x.category === "shop");
   $app.innerHTML = `<h1>Витрина</h1>
     <div class="card tap" id="extra"><h3>Индив с преподавателем</h3><p class="muted small">Пт–Вс, ${money(p.weekend_lesson)}. Выберите преподавателя, тему и время — подтвердит первый свободный. Или запишитесь через менеджера.</p></div>
-    <div class="card tap" id="rent"><h3>Аренда студии</h3><p class="muted small">Почасово в Пт–Вс, ${money(p.rental_hour)}/час, от ${sc.min_rental_hours} ч. Практика, запись миксов, подготовка к сетам.</p></div>
+    <div class="card tap" id="rent"><h3>Аренда студии</h3><p class="muted small">Почасово в Пт–Вс: 1 ч — ${money(p.rental_hour)}, 2 ч — ${money(p.rental_2h ?? 20000)}, чем дольше — тем дешевле час. Практика, запись миксов, подготовка к сетам.</p></div>
     <div class="card tap" id="cert"><h3>Подарочный сертификат</h3><p class="muted small">Пробный урок, абонемент или любая сумма.</p></div>
     ${merch.length ? `<div class="card tap" id="merch"><h3>Мерч</h3><p class="muted small">${merch.length} ${merch.length === 1 ? "товар" : "товара"} UNDERFOUND</p></div>` : ""}
     ${shop.length ? `<div class="card tap" id="store"><h3>Магазин</h3><p class="muted small">${shop.length} ${shop.length === 1 ? "товар" : "товара"}</p></div>` : ""}`;
@@ -712,7 +712,7 @@ async function renderRent() {
   const cur = setups.find((x) => x.id === S.sub.rentSetup);
   const backTo = S.role === "guest" ? "Главная" : S.role === "student" ? (S.sub.rentBack === "sched" ? "Расписание" : "Витрина") : "";
   $app.innerHTML = `${backTo ? `<button class="btn sm ghost" id="back" style="margin-bottom:10px">← ${backTo}</button>` : ""}<h1>Аренда студии</h1>
-    <p class="muted small">Пт–Вс, почасово. От ${sc.min_rental_hours} ч · ${money(S.settings.prices.rental_hour)}/час. ${rentTiersTxt()} Первый час — ${60 - (sc.rental_buffer_minutes ?? 10)} мин, дальше по 60: последние ${sc.rental_buffer_minutes ?? 10} мин — запас на подготовку к следующей аренде. Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
+    <p class="muted small">Пт–Вс, почасово. От ${sc.min_rental_hours} ч. ${rentTiersTxt()} В каждый час входят ${60 - (sc.rental_buffer_minutes ?? 10)} мин аренды и ${sc.rental_buffer_minutes ?? 10} мин на уборку (2 часа — это 1 ч 50 мин аренды и 10 мин на уборку). Бронь держится ${sc.hold_minutes} мин до загрузки чека.</p>
     <label>1. День</label>
     <div class="seg">${days.map((d) => `<button data-d="${d}" class="${d === S.sub.rentDay ? "on" : ""}">${WD[wd(d)]} ${fdate(d).slice(0, 5)}</button>`).join("")}</div>
     <label>2. Сетап</label>
@@ -768,8 +768,7 @@ async function renderRent() {
     const wish = S.sub.rentWish;
     q($app, "#form").innerHTML = a == null ? `<p class="small muted">Нажмите на нужные часы: каждая кнопка — 1 час. Сумма посчитается сама.</p>` : `<div class="card">
       <div class="row between"><b>${String(a).padStart(2, "0")}:00 – ${hm((b + 1) * 60 - buf)}</b><span class="muted">${durTxt(hours * 60 - buf)}</span></div>
-      <div class="row between small" style="margin-top:6px"><span class="muted">Студия, ${hours} ч × ${money(sl.rental_hour)}</span><span>${money(hours * sl.rental_hour)}</span></div>
-      ${rentTier(hours) ? `<div class="row between small"><span class="muted">Скидка за ${hours} ч · −${rentTier(hours)}%</span><span>−${money(hours * sl.rental_hour - Math.round(hours * sl.rental_hour * (1 - rentTier(hours) / 100)))}</span></div>` : ""}
+      <div class="row between small" style="margin-top:6px"><span class="muted">Студия, ${hours} ч${hours >= 3 ? ` × ${money(rentRate(hours))}` : ""}</span><span>${money(rentSum(hours))}</span></div>
       ${ex ? `<div class="row between small"><span class="muted">Доп. оборудование</span><span>${money(ex)}</span></div>` : ""}
       <div class="row between" style="margin-top:6px"><b>Итого</b><b>${money(rentSum(hours) + ex)}</b></div>
       ${enough ? "" : `<p class="small" style="color:var(--danger)">Минимум ${sl.min_hours} ч — выберите ещё ${sl.min_hours - hours} ч</p>`}

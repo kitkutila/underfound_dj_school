@@ -57,7 +57,7 @@ function weekendSheet() {
 function rentSheet() {
   const p = S.settings.prices;
   sheet(`<h2>Аренда студии</h2>
-    <p class="muted">${money(p.rental_hour)} в час · Пт–Вс</p>
+    <p class="muted">1 ч — ${money(p.rental_hour)}, 2 ч — ${money(p.rental_2h ?? 20000)}, от 3 ч дешевле · Пт–Вс</p>
     <button class="btn primary" id="self">Записаться самостоятельно</button>
     <button class="btn ghost" id="mgr">Записаться через менеджера</button>`, (el) => {
     q(el, "#self").onclick = () => { closeSheet(); S.sub.rentBack = "home"; S.tab = "rent"; render(); window.scrollTo(0, 0); };

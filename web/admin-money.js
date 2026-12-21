@@ -168,8 +168,8 @@ async function aReport(box, sid) {
 
 // ---------- НАСТРОЙКИ ----------
 const PRICE_FIELDS = [["lesson", "Урок (база для пробного и доплат за перенос)"], ["subscription", "Абонемент 8 уроков (базовая цена)"], ["trial_pct", "Пробный, % от урока"], ["transfer_fee_pct", "Доплата за 2-й перенос, %"], ["rental_hour", "Аренда студии, 1 час"],
-  ["disc_2_3", "Скидка на аренду 2–3 часа, %"], ["disc_4_6", "Скидка на аренду 4–6 часов, %"], ["disc_7_12", "Скидка на аренду 7–12 часов, %"], ["lesson_studio", "Студия на частный урок (90 мин, бронь 120), ₸"]];
-const PRICE_DEF = { disc_2_3: 10, disc_4_6: 20, disc_7_12: 30, lesson_studio: 20000 };
+  ["rental_2h", "Аренда студии, 2 часа"], ["rate_3_5", "Аренда 3–5 ч: цена за час (на все часы)"], ["rate_6_9", "Аренда 6–9 ч: цена за час (на все часы)"], ["rate_10_12", "Аренда 10–12 ч: цена за час (на все часы)"], ["lesson_studio", "Студия на частный урок (90 мин, бронь 120), ₸"]];
+const PRICE_DEF = { rental_2h: 20000, rate_3_5: 9000, rate_6_9: 8000, rate_10_12: 7500, lesson_studio: 20000 };
 async function aSettings(box) {
   const st = await api("settings_get"), F = isOwner();
   box.innerHTML = `<div class="card" id="pr"><h3>Цены, ₸</h3>${PRICE_FIELDS.map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.prices[k] ?? PRICE_DEF[k] ?? 0}">`).join("")}

@@ -1,7 +1,7 @@
 // Предложения («офферы») от менеджера: админ собирает смету → ссылка/сообщение → резидент принимает и платит.
 // Время держится на срок ожидания (по умолчанию 2 ч), за 15 мин напоминаем и один раз можно продлить ещё на 2 ч.
 import { db, esc, fail, fmtDateTime, local, localToUtc, notifyUser, weekdayOf } from "./core.ts";
-import { lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, tierPct } from "./pricing.ts";
+import { lessonStudio, privateFee, privatePrice, rentalPrice, rentRate, ruleNum, subPrice } from "./pricing.ts";
 
 const HOUR = 3600_000, NIL = "00000000-0000-0000-0000-000000000000";
 const KINDS = ["trial", "subscription", "indiv", "rental"];
@@ -60,8 +60,8 @@ export function makeProposals(H: any) {
       setup_id = su.id;
       const ids: string[] = Array.isArray(pr.extras) ? pr.extras : [];
       const { data: ex } = ids.length ? await db.from("rental_extras").select("*").in("id", ids).eq("active", true) : { data: [] };
-      const tp = tierPct(s, n), rp = rule(pr.rental_price, "стоимость аренды");
-      lines.push(rp !== null ? { t: `Студия «${su.name}», ${n} ч`, a: rp } : { t: `Студия «${su.name}», ${n} ч × ${money(s.prices.rental_hour)}${tp ? `, скидка ${tp}%` : ""}`, a: rentalPrice(s, n) });
+      const rp = rule(pr.rental_price, "стоимость аренды");
+      lines.push(rp !== null ? { t: `Студия «${su.name}», ${n} ч`, a: rp } : { t: `Студия «${su.name}», ${n} ч${n >= 3 ? ` × ${money(rentRate(s, n))}` : ""}`, a: rentalPrice(s, n) });
       for (const x of ex ?? []) lines.push({ t: x.name + (x.price_type === "per_hour" ? `, ${n} ч` : ""), a: x.price_type === "per_hour" ? x.price * n : x.price });
       params = { date, start_hour: h, hours: n, setup_id: su.id, extras: (ex ?? []).map((x: any) => x.id), ...(rp !== null ? { rental_price: rp } : {}) };
     } else {

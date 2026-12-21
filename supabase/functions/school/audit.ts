@@ -1,6 +1,6 @@
 // Журнал действий и приглашения по ссылке.
 // Журнал пишется централизованно из serve.ts после каждого успешного действия из карты AUDIT (ничего не ломает при ошибке записи).
-import { auditWrite, db, fail, notifyUser, sha256Hex } from "./core.ts";
+import { auditWrite, db, fail, local, notifyUser, sha256Hex, tgSendDocument } from "./core.ts";
 
 type C = { user: any; s: Record<string, any>; p: Record<string, any> };
 
@@ -15,6 +15,8 @@ export const AUDIT_CATS: Record<string, { name: string; owner?: boolean }> = {
   money: { name: "Оплаты и возвраты" },
   certs: { name: "Сертификаты" },
   cfg: { name: "Настройки и цены", owner: true },
+  teach: { name: "Преподаватели и оборудование" },
+  access: { name: "Входы", owner: true },
 };
 
 type Ctx = { p: Record<string, any>; r: any; user: any };
@@ -100,6 +102,16 @@ const AUDIT: Record<string, Rule> = {
   settings_set: { cat: "cfg", label: ({ p }) => `Изменены настройки: ${p.key}` },
   setup_upsert: { cat: "cfg", label: "Изменён сетап" },
   rental_extra_upsert: { cat: "cfg", label: "Изменена доп. услуга аренды" },
+  // Преподаватели и оборудование
+  lesson_mark: { cat: "teach", label: ({ p }) => p.status === "done" ? "Урок отмечен: проведён" : p.status === "no_show" ? "Урок отмечен: ученик не пришёл" : p.status === "scheduled" ? "Отметка урока снята (снова «запланирован»)" : "Итоги и домашка к уроку" },
+  teacher_set_setup: { cat: "teach", label: ({ r }) => `Выбран сетап: ${r?.setup?.name ?? ""}`.trim() },
+  availability_set: { cat: "teach", label: ({ p }) => `Обновлены окна доступности (${(p.items ?? []).length})` },
+  equipment_create: { cat: "teach", label: ({ p }) => p.rental_id ? "Сообщение о проблеме во время аренды" : "Запрос по оборудованию" },
+  equipment_update: { cat: "teach", label: ({ p }) => `Заявка по оборудованию: статус «${p.status}»` },
+  handover_create: { cat: "teach", label: ({ p }) => `${p.kind === "checkin" ? "Приёмка кабинета" : "Сдача кабинета"}${p.has_issue ? " с замечанием" : ""}` },
+  indiv_offer_decline: { cat: "indiv", label: "Преподаватель отказался от заявки на частный урок" },
+  teacher_topics_set: { cat: "teach", label: "Изменены темы преподавателя" },
+  merch_inventory_save: { cat: "shop", label: ({ r }) => `Инвентаризация мерча${r?.shortage_units ? `: недостача ${r.shortage_units} шт.` : ""}` },
   // Приглашения
   invite_create: { cat: "staff", label: ({ p }) => `Создано приглашение: ${p.role === "teacher" ? "преподаватель" : "администратор"}` },
   invite_revoke: { cat: "staff", label: "Приглашение отозвано" },
@@ -151,35 +163,134 @@ const isOwner = (u: any) => u.roles.includes("owner");
 const isStaff = (u: any) => isOwner(u) || u.roles.includes("admin");
 const uname = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "Без имени");
 
+const dayStart = (d: string) => `${d}T00:00:00+05:00`;
+const dayEnd = (d: string) => `${d}T23:59:59.999+05:00`;
+const okDate = (d: unknown) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+
+async function auditRows(user: any, p: Record<string, any>, limit: number) {
+  const allowed = Object.entries(AUDIT_CATS).filter(([, c]) => !c.owner || isOwner(user)).map(([k]) => k);
+  const cats = allowed.map((k) => [k, AUDIT_CATS[k].name]);
+  const cat = p.category && allowed.includes(p.category) ? [p.category] : allowed;
+  const page = Math.min(limit, 1000);
+  const out: any[] = [];
+  let before = p.before ? Number(p.before) : undefined, more = false;
+  let ids: string[] | null = null;
+  if (p.q) {
+    const t = String(p.q).trim().replace(/^@/, "").slice(0, 60).replace(/[%,()]/g, "");
+    if (t) {
+      const { data: us } = await db.from("users").select("id").or(`first_name.ilike.%${t}%,last_name.ilike.%${t}%,username.ilike.%${t}%,phone.ilike.%${t}%`).limit(40);
+      ids = (us ?? []).map((x: any) => x.id);
+      if (!ids.length) return { rows: [], more: false, cats };
+    }
+  }
+  while (out.length < limit) {
+    let q = db.from("audit_log").select("*").in("category", cat).order("id", { ascending: false }).limit(page + 1);
+    if (before) q = q.lt("id", before);
+    if (okDate(p.from)) q = q.gte("at", dayStart(p.from));
+    if (okDate(p.to)) q = q.lte("at", dayEnd(p.to));
+    if (ids) q = q.or(`actor_id.in.(${ids.join(",")}),subject_id.in.(${ids.join(",")})`);
+    const { data } = await q;
+    const got = data ?? [];
+    const take = got.slice(0, Math.min(page, limit - out.length));
+    out.push(...take);
+    if (got.length > take.length) { more = true; before = take[take.length - 1]?.id; if (out.length >= limit) break; } else { more = false; break; }
+  }
+  const uids = [...new Set(out.flatMap((x: any) => [x.actor_id, x.subject_id]).filter(Boolean))];
+  const nm = new Map<string, any>();
+  for (let i = 0; i < uids.length; i += 100) {
+    const { data: us } = await db.from("users").select("id,first_name,last_name,username").in("id", uids.slice(i, i + 100));
+    for (const u of us ?? []) nm.set(u.id, { name: uname(u), username: u.username });
+  }
+  return {
+    rows: out.map((x: any) => ({ id: x.id, at: x.at, category: x.category, label: x.label, action: x.action, amount: x.amount, ref_id: x.ref_id, details: x.details, actor: x.actor_id ? { id: x.actor_id, ...(nm.get(x.actor_id) ?? { name: "—" }) } : null, subject: x.subject_id ? { id: x.subject_id, ...(nm.get(x.subject_id) ?? { name: "—" }) } : null })),
+    more, cats,
+  };
+}
+
+const cell = (v: unknown) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+const fmtAt = (iso: string) => { const l = local(new Date(iso)); return `${l.date} ${String(l.hour).padStart(2, "0")}:${String(l.minute).padStart(2, "0")}`; };
+export function auditCsv(rows: any[], cats: string[][]) {
+  const cn = (k: string) => cats.find((c) => c[0] === k)?.[1] ?? k;
+  const det = (d: any) => d ? Object.entries(d).map(([k, v]) => `${k}: ${v}`).join("; ") : "";
+  return "\uFEFF" + ["Дата и время;Раздел;Действие;Кто;Над кем;Сумма, ₸;Подробности", ...rows.map((x) => [fmtAt(x.at), cn(x.category), x.label, x.actor?.name ?? "", x.subject?.name ?? "", x.amount ?? "", det(x.details)].map(cell).join(";"))].join("\r\n");
+}
+
+/** Вход сотрудника или преподавателя: пишем не чаще раза в 6 часов на человека */
+const lastAccess = new Map<string, number>();
+export async function accessLog(userOrId: any, method: string) {
+  try {
+    let u = userOrId;
+    if (typeof u === "string") { const { data } = await db.from("users").select("id,roles").eq("id", u).maybeSingle(); u = data; }
+    if (!u?.id || !(u.roles ?? []).some((r: string) => ["owner", "admin", "teacher"].includes(r))) return;
+    const key = u.id + method;
+    if (Date.now() - (lastAccess.get(key) ?? 0) < 6 * 3600_000) return;
+    lastAccess.set(key, Date.now());
+    await auditWrite({ category: "access", action: "login", label: `Вход: ${method === "telegram" ? "Telegram" : method === "email" ? "по коду на почту" : "браузер"}`, actor_id: u.id, subject_id: u.id, details: { method } });
+  } catch (e) { console.error("access", (e as Error)?.message); }
+}
+/** Неудачная попытка входа сотрудника по почте */
+export async function accessFail(email: string, why: string) {
+  try {
+    const { data: u } = await db.from("users").select("id,roles").eq("email", email.trim().toLowerCase()).maybeSingle();
+    if (!u || !(u.roles ?? []).some((r: string) => ["owner", "admin", "teacher"].includes(r))) return;
+    await auditWrite({ category: "access", action: "login_fail", label: `Неудачный вход: ${why}`, subject_id: u.id, details: { method: "email" } });
+  } catch (_) { /* не мешаем входу */ }
+}
+
+/** Ежемесячно (1-го числа после 9:00): файл журнала за прошлый месяц фаундерам и в хранилище, затем очистка записей старше 12 месяцев (кроме денег) и старых IP-меток */
+export async function auditCron(s: Record<string, any>, now: Date) {
+  const l = local(now);
+  if (l.hour < 9) return {};
+  const out: Record<string, unknown> = {};
+  await db.from("ip_hits").delete().lt("at", new Date(Date.now() - 2 * 86400_000).toISOString());
+  if (l.date.slice(8) !== "01") return out;
+  const mk = l.date.slice(0, 7);
+  const marks = s.cron_marks ?? {};
+  if (marks.audit === mk) return out;
+  const [y, m] = mk.split("-").map(Number);
+  const pm = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+  const from = new Date(`${pm}-01T00:00:00+05:00`).toISOString(), to = new Date(`${mk}-01T00:00:00+05:00`).toISOString();
+  const rows: any[] = [];
+  for (let off = 0; off < 200000; off += 1000) {
+    const { data } = await db.from("audit_log").select("*").gte("at", from).lt("at", to).order("id").range(off, off + 999);
+    rows.push(...(data ?? []));
+    if ((data ?? []).length < 1000) break;
+  }
+  const ids = [...new Set(rows.flatMap((x) => [x.actor_id, x.subject_id]).filter(Boolean))];
+  const nm = new Map<string, string>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data: us } = await db.from("users").select("id,first_name,last_name,username").in("id", ids.slice(i, i + 100));
+    for (const u of us ?? []) nm.set(u.id, uname(u));
+  }
+  const cats = Object.entries(AUDIT_CATS).map(([k, c]) => [k, c.name]);
+  const csv = auditCsv(rows.map((x) => ({ ...x, actor: x.actor_id ? { name: nm.get(x.actor_id) } : null, subject: x.subject_id ? { name: nm.get(x.subject_id) } : null })), cats);
+  const filename = `underfound-zhurnal-${pm}.csv`;
+  const { error } = await db.storage.from("school-files").upload(`audit/${pm}.csv`, new TextEncoder().encode(csv), { contentType: "text/csv", upsert: true });
+  if (error) { console.error("audit archive", error.message); return out; }
+  const { data: owners } = await db.from("users").select("tg_id").contains("roles", ["owner"]);
+  for (const o of owners ?? []) if (o.tg_id) await tgSendDocument(o.tg_id, filename, csv, `Журнал UNDERFOUND за ${pm}: ${rows.length} записей`);
+  const cutoff = new Date(Date.now() - 365 * 86400_000).toISOString();
+  const { data: purged } = await db.rpc("audit_purge", { p_before: cutoff });
+  await db.from("settings").upsert({ key: "cron_marks", value: { ...marks, audit: mk } });
+  out.audit_archive = { month: pm, rows: rows.length, purged: purged ?? 0 };
+  return out;
+}
+
 export function makeAudit(H: { makeTeacher: (id: string, terms?: any) => Promise<unknown> }) {
   return {
-    /** Журнал: фильтр по разделу и имени/нику человека, листание по id */
+    /** Журнал: фильтры по разделу, периоду и человеку, листание по id */
     async audit_list({ user, p }: C) {
       if (!isStaff(user)) fail("Нет доступа", 403);
-      const allowed = Object.entries(AUDIT_CATS).filter(([, c]) => !c.owner || isOwner(user)).map(([k]) => k);
-      const cat = p.category && allowed.includes(p.category) ? [p.category] : allowed;
-      const limit = Math.max(1, Math.min(100, Number(p.limit) || 50));
-      let q = db.from("audit_log").select("*").in("category", cat).order("id", { ascending: false }).limit(limit + 1);
-      if (p.before) q = q.lt("id", Number(p.before));
-      if (p.q) {
-        const t = String(p.q).trim().replace(/^@/, "").slice(0, 60).replace(/[%,()]/g, "");
-        if (t) {
-          const { data: us } = await db.from("users").select("id").or(`first_name.ilike.%${t}%,last_name.ilike.%${t}%,username.ilike.%${t}%,phone.ilike.%${t}%`).limit(40);
-          const ids = (us ?? []).map((x: any) => x.id);
-          if (!ids.length) return { rows: [], more: false, cats: allowed.map((k) => [k, AUDIT_CATS[k].name]) };
-          q = q.or(`actor_id.in.(${ids.join(",")}),subject_id.in.(${ids.join(",")})`);
-        }
-      }
-      const { data } = await q;
-      const rows = (data ?? []).slice(0, limit);
-      const ids = [...new Set(rows.flatMap((x: any) => [x.actor_id, x.subject_id]).filter(Boolean))];
-      const { data: us } = ids.length ? await db.from("users").select("id,first_name,last_name,username").in("id", ids) : { data: [] };
-      const nm = new Map((us ?? []).map((u: any) => [u.id, { name: uname(u), username: u.username }]));
-      return {
-        rows: rows.map((x: any) => ({ id: x.id, at: x.at, category: x.category, label: x.label, action: x.action, amount: x.amount, ref_id: x.ref_id, details: x.details, actor: x.actor_id ? { id: x.actor_id, ...(nm.get(x.actor_id) ?? { name: "—" }) } : null, subject: x.subject_id ? { id: x.subject_id, ...(nm.get(x.subject_id) ?? { name: "—" }) } : null })),
-        more: (data ?? []).length > limit,
-        cats: allowed.map((k) => [k, AUDIT_CATS[k].name]),
-      };
+      return await auditRows(user, p, Math.max(1, Math.min(100, Number(p.limit) || 50)));
+    },
+    /** Выгрузка журнала по тем же фильтрам: в чат с ботом или файлом в браузере */
+    async audit_export({ user, p }: C) {
+      if (!isStaff(user)) fail("Нет доступа", 403);
+      const { rows, cats } = await auditRows(user, { ...p, before: undefined }, 5000);
+      const csv = auditCsv(rows, cats);
+      const filename = `underfound-zhurnal-${local(new Date()).date}.csv`;
+      if (p.send && user.tg_id && await tgSendDocument(user.tg_id, filename, csv, `Журнал: ${rows.length} записей`)) return { sent: true, count: rows.length };
+      return { sent: false, count: rows.length, csv, filename };
     },
 
     /** Создать приглашение: ссылку увидит только создатель, в базе лежит хеш */

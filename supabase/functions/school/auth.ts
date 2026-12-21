@@ -1,8 +1,17 @@
 // Вход в браузере без мини-приложения: кнопка «Войти через Telegram» и код на почту.
 // Сессия — случайный токен; в базе хранится только его хеш (school.sessions).
-import { BOT_TOKEN, db, fail, upsertTgUser } from "./core.ts";
+import { BOT_TOKEN, db, fail, sha256Hex, upsertTgUser } from "./core.ts";
+import { accessFail, accessLog } from "./audit.ts";
 
-type P = { s: Record<string, any>; p: Record<string, any>; token: string };
+type P = { s: Record<string, any>; p: Record<string, any>; token: string; ip?: string };
+
+/** Ограничение по адресу: за окно не больше max запросов данного вида. Хранится только хеш адреса. */
+async function limitIp(ip: string | undefined, kind: string, max: number, windowMin: number) {
+  if (!ip || ip === "unknown") return;
+  const h = await sha256Hex(enc.encode(`${ip}|${BOT_TOKEN.slice(-12)}`));
+  const { data } = await db.rpc("ip_limit", { p_ip: h, p_kind: kind, p_max: max, p_window_min: windowMin });
+  if (data === false) fail("Слишком много попыток с вашего адреса. Подождите час и попробуйте снова.", 429);
+}
 const enc = new TextEncoder();
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 
@@ -68,19 +77,24 @@ export const publicActions: Record<string, (c: P) => Promise<unknown>> = {
   async auth_config({ s }) {
     return { name: s.school?.name ?? "UNDERFOUND", bot: s.internal?.bot_username ?? null, email: !!mailKey() };
   },
-  async auth_tg({ p }) {
+  async auth_tg({ p, ip }) {
+    await limitIp(ip, "tg", 60, 60);
     const u = await upsertTgUser(await verifyWidget(p));
+    await accessLog(u, "telegram-browser");
     return { token: await rpc("session_create", { p_user: u.id, p_method: "telegram" }) };
   },
-  async auth_email_start({ s, p }) {
+  async auth_email_start({ s, p, ip }) {
+    await limitIp(ip, "email_start", 10, 60);
     await emailCodeStart(s, String(p.email ?? ""));
     return { ok: true };
   },
-  async auth_email_verify({ p }) {
+  async auth_email_verify({ p, ip }) {
+    await limitIp(ip, "email_verify", 30, 60);
     const r = await rpc("login_code_verify", { p_email: String(p.email ?? ""), p_code: String(p.code ?? "") });
     if (r.status === "expired") fail("Код устарел. Запросите новый.", 401);
-    if (r.status === "locked") fail("Слишком много неверных попыток. Запросите новый код.", 401);
-    if (r.status === "wrong") fail(`Неверный код. Осталось попыток: ${r.left}`, 401);
+    if (r.status === "locked") { await accessFail(String(p.email ?? ""), "код заблокирован после неверных попыток"); fail("Слишком много неверных попыток. Запросите новый код.", 401); }
+    if (r.status === "wrong") { await accessFail(String(p.email ?? ""), "неверный код"); fail(`Неверный код. Осталось попыток: ${r.left}`, 401); }
+    await accessLog(r.user_id, "email");
     return { token: await rpc("session_create", { p_user: r.user_id, p_method: "email" }), created: r.created };
   },
   async auth_logout({ token }) {

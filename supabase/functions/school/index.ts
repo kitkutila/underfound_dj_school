@@ -814,7 +814,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
       await notifyUser(l.student_id, `📝 Итоги урока ${fmtDateTime(l.starts_at)}${p.teacher_note ? `\n\n${esc(p.teacher_note)}` : ""}${p.homework ? `\n\n<b>Домашка:</b> ${esc(p.homework)}` : ""}`);
     }
     if (l.subscription_id) await maybeFinishSub(l.subscription_id);
-    return { ok: true };
+    return { ok: true, lesson: { id: l.id, student_id: l.student_id } };
   },
   async teacher_set_setup({ user, p }) {
     need(user, "teacher");

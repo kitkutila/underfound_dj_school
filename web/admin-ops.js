@@ -106,26 +106,48 @@ async function stockProducts(box, category) {
 let MERCH = null;
 async function merchBlock() {
   const F = isOwner();
-  const [stock, batches, wos] = await Promise.all([api("merch_stock"), api("merch_batches_list", {}), F ? api("merch_writeoffs_list") : []]);
+  const [stock, batches, wos, invs] = await Promise.all([api("merch_stock"), api("merch_batches_list", {}), F ? api("merch_writeoffs_list") : [], api("merch_inventory_list")]);
   MERCH = { stock, batches };
   const WR = { gift: "Подарок", self: "Себе", other: "Другое" };
   const byColor = (x) => { const m = new Map(); x.variants.forEach((v) => { if (!m.has(v.color)) m.set(v.color, []); m.get(v.color).push(v); }); return [...m.entries()]; };
   const items = (b) => b.items.map((i) => `${esc(i.size)}×${i.qty}`).join(" · ");
-  return `<div class="row wrap"><button class="btn primary" id="mrAdd">+ Приход</button></div>
+  return `<div class="row wrap"><button class="btn primary" id="mrAdd">+ Приход</button><button class="btn" id="mrInv">📋 Инвентаризация</button></div>
     <h3 style="margin-top:14px">Склад мерча <span class="muted">${stock.length}</span></h3>
     ${stock.map((x) => `<details class="card" data-k="mr-${x.id}" ${isOpen("mr-" + x.id) ? "open" : ""}><summary>${esc(x.title)} · ${money(x.price)} · <b>${x.stock} шт.</b>${x.active ? "" : ' <span class="chip warn">скрыт</span>'}</summary>
       ${byColor(x).map(([c, vs]) => `<div class="list-item"><div class="row between"><b>${esc(c)}</b><span class="row" style="gap:8px">${x.photos && x.photos[c] ? `<img src="${esc(x.photos[c])}" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:8px">` : `<span class="chip warn">нет фото</span>`}<button class="btn sm ghost" data-ph="${x.id}|${esc(c)}">${x.photos && x.photos[c] ? "Заменить фото" : "Добавить фото"}</button></span></div><div class="row wrap" style="margin-top:6px">${vs.map((v) => `<button class="btn sm ${v.qty ? "" : "ghost"}" data-va="${v.id}">${esc(v.size)}: <b>${v.qty}</b></button>`).join("")}</div></div>`).join("")}
       ${F ? `<button class="btn sm ghost" data-pe="${x.id}" data-var="1">Цена и показ на витрине</button>` : ""}
       ${!x.active && !F ? `<p class="small muted">Цену продажи назначает фаундер.</p>` : ""}</details>`).join("") || empty("Приходов пока не было. Нажмите «+ Приход».")}
     ${F && wos.length ? `<details class="card" data-k="mr-wo" ${isOpen("mr-wo") ? "open" : ""}><summary>Списания (${wos.length})</summary>${wos.map((w) => `<div class="list-item"><div class="row between"><span>${esc(w.title)} · ${esc(w.color)} · ${esc(w.size)} × ${w.qty}</span><span class="chip">${WR[w.reason]}</span></div><p class="small muted">${fdt(w.created_at)}${w.comment ? " · " + esc(w.comment) : ""}${w.cost != null ? ` · себестоимость ${money(w.cost)}` : ""}</p></div>`).join("")}</details>` : ""}
+    ${invs.length ? `<details class="card" data-k="mr-inv" ${isOpen("mr-inv") ? "open" : ""}><summary>Инвентаризации (${invs.length})</summary>${invs.map((i) => `<div class="list-item"><div class="row between"><b>${fdt(i.at)}</b><span class="small muted">${esc(i.author)} · считали позиций: ${i.counted}</span></div>
+      <p class="small">${i.shortage_units || i.surplus_units ? [i.shortage_units ? `<span class="chip warn">недостача ${i.shortage_units} шт.${i.shortage_cost ? " · " + money(i.shortage_cost) : ""}</span>` : "", i.surplus_units ? `<span class="chip">излишек ${i.surplus_units} шт.</span>` : ""].join(" ") : `<span class="chip ok">всё сошлось</span>`}${i.note ? " · " + esc(i.note) : ""}</p>
+      ${i.diffs.map((d) => `<p class="small muted" style="margin:1px 0">${esc(d.title)} · ${esc(d.color)} · ${esc(d.size)}: было ${d.expected}, посчитали ${d.counted}</p>`).join("")}</div>`).join("")}</details>` : ""}
     <h3 style="margin-top:14px">Приходы <span class="muted">${batches.length}</span></h3>
     ${batches.slice(0, 30).map((b) => `<div class="card"><div class="row between"><b>${esc(b.title)} · ${esc(b.color)}</b><span>${b.qty} шт.</span></div>
       <p class="small muted">${fdt(b.created_at)} · внёс: ${esc(b.author)}${b.note ? " · " + esc(b.note) : ""}</p><p class="small">${items(b)}</p>
       ${F ? (b.has_cost ? `<p class="small"><span class="chip ok">Себестоимость ${money(b.unit)} / шт.</span> <span class="muted">партия ${money(b.cost_total)}</span></p><button class="btn sm ghost" data-bc="${b.id}">Изменить себестоимость</button>` : `<button class="btn sm primary" data-bc="${b.id}">Ввести себестоимость</button>`)
         : `<p class="small">${b.has_cost ? `<span class="chip ok">себестоимость внесена</span>` : `<span class="chip warn">ждёт себестоимости от фаундера</span>`}</p>`}</div>`).join("") || ""}`;
 }
+
+async function inventorySheet() {
+  const list = await run(() => api("merch_inventory_start")); if (!list) return;
+  if (!list.length) return toast("На складе пока нет позиций");
+  let last = "";
+  const rows = list.map((v) => { const h = v.title + " · " + v.color; const head = h !== last ? `<h3 style="margin:12px 0 4px">${esc(h)}</h3>` : ""; last = h; return `${head}<div class="row between" style="align-items:center"><span>${esc(v.size)}</span><input data-iv="${v.id}" type="number" min="0" inputmode="numeric" placeholder="—" style="width:90px"></div>`; }).join("");
+  sheet(`<h2>Инвентаризация мерча</h2><p class="small muted">Пересчитайте то, что реально лежит, и впишите по каждому размеру. Пустое поле значит «не считали», такая позиция не меняется. Ожидаемые остатки не показываем, чтобы счёт был честным. После сохранения фактические остатки становятся актуальным складом, а расхождения записываются в историю.</p>
+    ${rows}<label>Комментарий (необязательно)</label><input id="nt" placeholder="Например: после выступления">
+    <button class="btn primary" id="go">Сохранить инвентаризацию</button>`, (el) => {
+    q(el, "#go").onclick = async () => {
+      const items = [...el.querySelectorAll("[data-iv]")].map((i) => ({ variant_id: i.dataset.iv, counted: i.value })).filter((x) => x.counted !== "");
+      if (!items.length) return toast("Впишите остатки хотя бы по одной позиции");
+      const r = await run(() => api("merch_inventory_save", { items, note: val(el, "#nt") })); if (!r) return;
+      closeSheet(); renderAdmin();
+      sheet(`<h2>Инвентаризация сохранена</h2>${r.diffs.length ? `<p>${r.shortage_units ? `Недостача: <b>${r.shortage_units} шт.</b>${r.shortage_cost && isOwner() ? " на " + money(r.shortage_cost) : ""}. ` : ""}${r.surplus_units ? `Излишек: <b>${r.surplus_units} шт.</b>` : ""}</p>${r.diffs.map((d) => `<p class="small">${esc(d.title)} · ${esc(d.color)} · ${esc(d.size)}: было ${d.expected}, посчитали ${d.counted}</p>`).join("")}<p class="small muted">Склад обновлён по факту. Что делать с недостачей, решаете вы.</p>` : `<p>Всё сошлось.</p>`}<button class="btn" id="ok">Закрыть</button>`, (e2) => { q(e2, "#ok").onclick = closeSheet; });
+    };
+  });
+}
 function bindMerch(box) {
   q(box, "#mrAdd").onclick = () => receiveSheet();
+  q(box, "#mrInv").onclick = () => inventorySheet();
   box.querySelectorAll("[data-ph]").forEach((b) => b.onclick = async () => {
     const [pid, color] = b.dataset.ph.split("|"), f = await pickFile("image/*"); if (!f) return;
     toast("Загружаем фото…");
@@ -533,13 +555,18 @@ function inviteSheet(box, role) {
 }
 
 // ---------- Журнал действий ----------
-const LOG_KEYS = { date: "дата", start_hour: "час", hours: "ч", qty: "шт", reason: "причина", note: "заметка", kind: "тип", day_pair: "дни", key: "раздел", amount: "сумма" };
+const LOG_KEYS = { method: "способ", status: "статус", date: "дата", start_hour: "час", hours: "ч", qty: "шт", reason: "причина", note: "заметка", kind: "тип", day_pair: "дни", key: "раздел", amount: "сумма" };
 const logDetails = (d) => d ? Object.entries(d).filter(([k, v]) => LOG_KEYS[k] && v !== "" && v != null).map(([k, v]) => `${LOG_KEYS[k]}: ${esc(String(v))}`).join(" · ") : "";
 async function teamLog(box) {
-  const st = S.sub.log ||= { cat: "", q: "", rows: [], more: false, cats: [] };
-  box.innerHTML = `<input id="lq" placeholder="Поиск по человеку: имя, @username, телефон" value="${esc(st.q)}"><div class="seg sub" id="lc"></div><div id="ll"><p class="muted">Загрузка…</p></div>`;
+  const st = S.sub.log ||= { cat: "", q: "", from: "", to: "", rows: [], more: false, cats: [] };
+  const today = localDate(), ago = (n) => localDate(new Date(Date.now() - n * 864e5));
+  box.innerHTML = `<input id="lq" placeholder="Поиск по человеку: имя, @username, телефон" value="${esc(st.q)}">
+    <div class="row wrap" style="gap:6px;margin:6px 0"><button class="btn sm ghost" data-r="t">Сегодня</button><button class="btn sm ghost" data-r="7">7 дней</button><button class="btn sm ghost" data-r="30">30 дней</button><button class="btn sm ghost" data-r="">Всё время</button></div>
+    <div class="row" style="gap:8px"><div style="flex:1"><label class="small muted">С</label><input id="lf" type="date" value="${esc(st.from)}"></div><div style="flex:1"><label class="small muted">По</label><input id="lt" type="date" value="${esc(st.to)}"></div></div>
+    <div class="seg sub" id="lc"></div><div id="ll"><p class="muted">Загрузка…</p></div><button class="btn" id="lx">⬇ Выгрузить в Excel (с этими фильтрами)</button>`;
+  const params = () => ({ category: st.cat, q: st.q, from: st.from || undefined, to: st.to || undefined });
   const load = async (more) => {
-    const r = await api("audit_list", { category: st.cat, q: st.q, before: more && st.rows.length ? st.rows[st.rows.length - 1].id : undefined, limit: 50 });
+    const r = await api("audit_list", { ...params(), before: more && st.rows.length ? st.rows[st.rows.length - 1].id : undefined, limit: 50 });
     st.rows = more ? st.rows.concat(r.rows) : r.rows; st.more = r.more; st.cats = r.cats; draw();
   };
   const draw = () => {
@@ -554,6 +581,17 @@ async function teamLog(box) {
         ${who ? `<p class="small" style="margin:2px 0">${who}</p>` : ""}${det ? `<p class="small muted" style="margin:2px 0">${det}</p>` : ""}</div>`;
     }).join("") || empty("Записей нет.")) + (st.more ? `<button class="btn" id="lm">Показать ещё</button>` : "");
     const lm = q(box, "#lm"); if (lm) lm.onclick = () => load(true);
+  };
+  const setRange = (f, t) => { st.from = f; st.to = t; q(box, "#lf").value = f; q(box, "#lt").value = t; load(false); };
+  box.querySelectorAll("[data-r]").forEach((b) => b.onclick = () => { const k = b.dataset.r; if (k === "") setRange("", ""); else if (k === "t") setRange(today, today); else setRange(ago(Number(k)), today); });
+  q(box, "#lf").onchange = (e) => { st.from = e.target.value; load(false); };
+  q(box, "#lt").onchange = (e) => { st.to = e.target.value; load(false); };
+  q(box, "#lx").onclick = async () => {
+    const r = await run(() => api("audit_export", { ...params(), send: inTg() })); if (!r) return;
+    if (r.sent) return toast("Файл отправлен в чат с ботом");
+    const url = URL.createObjectURL(new Blob([r.csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a"); a.href = url; a.download = r.filename; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000); toast(`Файл сохранён: ${r.count} записей`);
   };
   let tm; q(box, "#lq").oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { st.q = e.target.value; load(false); }, 350); };
   await load(false);

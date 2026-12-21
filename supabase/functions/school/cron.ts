@@ -3,6 +3,7 @@ import { db, esc, fmtDateTime, getSettings, json, local, notifyStaff, notifyUser
 import { indivCron } from "./indiv.ts";
 import { proposalsCron } from "./proposals.ts";
 import { financeCron } from "./payouts.ts";
+import { auditCron } from "./audit.ts";
 
 export async function handleCron(req: Request): Promise<Response> {
   const s = await getSettings();
@@ -93,5 +94,6 @@ export async function handleCron(req: Request): Promise<Response> {
   }
   // 8. Недельная сводка и напоминания о выплатах фаундерам
   try { Object.assign(log, await financeCron(s, now)); } catch (e) { console.error("finance cron", (e as Error)?.message); }
+  try { Object.assign(log, await auditCron(s, now)); } catch (e) { console.error("audit cron", (e as Error)?.message); }
   return json({ ok: true, ...log });
 }

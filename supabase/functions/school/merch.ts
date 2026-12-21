@@ -125,6 +125,68 @@ export const merchActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     return { ok: true };
   },
 
+
+  /** Инвентаризация: список позиций для пересчёта (ожидаемые остатки не показываем, чтобы считали честно) */
+  async merch_inventory_start({ user }: Ctx) {
+    need(user, "admin", "owner");
+    const { data: vs } = await db.from("merch_variants").select("id,product_id,color,size,qty").order("color").order("size");
+    const pids = [...new Set((vs ?? []).map((v: any) => v.product_id))];
+    const { data: ps } = pids.length ? await db.from("products").select("id,title").in("id", pids) : { data: [] };
+    const title = new Map((ps ?? []).map((x: any) => [x.id, x.title]));
+    const rank = (z: string) => { const i = SIZES.indexOf(z); return i < 0 ? 99 : i; };
+    return (vs ?? []).map((v: any) => ({ id: v.id, title: title.get(v.product_id) ?? "—", color: v.color, size: v.size }))
+      .sort((a: any, b: any) => a.title.localeCompare(b.title) || a.color.localeCompare(b.color) || rank(a.size) - rank(b.size));
+  },
+  /** Сохранить инвентаризацию: фактические остатки становятся актуальным складом, расхождения записываются */
+  async merch_inventory_save({ user, p }: Ctx) {
+    need(user, "admin", "owner");
+    const items: any[] = Array.isArray(p.items) ? p.items.slice(0, 500) : [];
+    if (!items.length) fail("Внесите остатки");
+    const ids = items.map((x) => String(x.variant_id ?? ""));
+    const { data: vs } = await db.from("merch_variants").select("*").in("id", ids);
+    const byId = new Map((vs ?? []).map((v: any) => [v.id, v]));
+    const pids = [...new Set((vs ?? []).map((v: any) => v.product_id))];
+    const { data: ps } = pids.length ? await db.from("products").select("id,title").in("id", pids) : { data: [] };
+    const title = new Map((ps ?? []).map((x: any) => [x.id, x.title]));
+    const rows: any[] = [];
+    for (const it of items) {
+      const v: any = byId.get(String(it.variant_id)); if (!v) continue;
+      if (it.counted === "" || it.counted == null) continue; // позицию не считали
+      const counted = Math.round(Number(it.counted));
+      if (!(counted >= 0) || counted > 100000) fail("Остаток указан неверно");
+      rows.push({ v, counted, expected: v.qty });
+    }
+    if (!rows.length) fail("Внесите остатки хотя бы по одной позиции");
+    const shortage = sum(rows.map((r) => Math.max(0, r.expected - r.counted)));
+    const surplus = sum(rows.map((r) => Math.max(0, r.counted - r.expected)));
+    const shortCost = sum(rows.map((r) => Math.max(0, r.expected - r.counted) * (r.v.cost ?? 0)));
+    const { data: inv, error } = await db.from("merch_inventories").insert({ created_by: user.id, note: clean(p.note, 300) || null, shortage_units: shortage, surplus_units: surplus, shortage_cost: shortCost }).select("*").single();
+    if (error || !inv) fail("Не удалось сохранить инвентаризацию");
+    await db.from("merch_inventory_items").insert(rows.map((r) => ({ inventory_id: inv!.id, variant_id: r.v.id, product_id: r.v.product_id, title: title.get(r.v.product_id) ?? "—", color: r.v.color, size: r.v.size, expected: r.expected, counted: r.counted, unit_cost: r.v.cost ?? null })));
+    for (const r of rows) if (r.counted !== r.expected) await db.from("merch_variants").update({ qty: r.counted }).eq("id", r.v.id);
+    for (const pid of new Set(rows.map((r) => r.v.product_id))) await recomputeStock(pid as string);
+    if (shortage || surplus) {
+      const { data: owners } = await db.from("users").select("id").contains("roles", ["owner"]);
+      for (const o of owners ?? []) if (o.id !== user.id) await notifyUser(o.id, `📋 Инвентаризация мерча (${esc(uname(user))}): ${shortage ? `недостача ${shortage} шт.` : ""}${shortage && surplus ? ", " : ""}${surplus ? `излишек ${surplus} шт.` : ""}`);
+    }
+    return { ok: true, id: inv!.id, shortage_units: shortage, surplus_units: surplus, shortage_cost: shortCost, diffs: rows.filter((r) => r.counted !== r.expected).map((r) => ({ title: title.get(r.v.product_id), color: r.v.color, size: r.v.size, expected: r.expected, counted: r.counted })) };
+  },
+  async merch_inventory_list({ user }: Ctx) {
+    need(user, "admin", "owner");
+    const { data: invs } = await db.from("merch_inventories").select("*").order("created_at", { ascending: false }).limit(20);
+    const ids = (invs ?? []).map((x: any) => x.id);
+    const { data: items } = ids.length ? await db.from("merch_inventory_items").select("*").in("inventory_id", ids) : { data: [] };
+    const uids = [...new Set((invs ?? []).map((x: any) => x.created_by).filter(Boolean))];
+    const { data: us } = uids.length ? await db.from("users").select("id,first_name,last_name,username").in("id", uids) : { data: [] };
+    const nm = new Map((us ?? []).map((u: any) => [u.id, uname(u)]));
+    const F = has(user, "owner");
+    return (invs ?? []).map((x: any) => ({
+      id: x.id, at: x.created_at, author: nm.get(x.created_by) ?? "—", note: x.note, shortage_units: x.shortage_units, surplus_units: x.surplus_units, shortage_cost: F ? x.shortage_cost : null,
+      counted: (items ?? []).filter((i: any) => i.inventory_id === x.id).length,
+      diffs: (items ?? []).filter((i: any) => i.inventory_id === x.id && i.counted !== i.expected).map((i: any) => ({ title: i.title, color: i.color, size: i.size, expected: i.expected, counted: i.counted })),
+    }));
+  },
+
   /** Списание (фаундер): подарок, себе или другое; для подарка обязательно «кому» в комментарии */
   async merch_writeoff({ user, p }) {
     need(user, "owner");

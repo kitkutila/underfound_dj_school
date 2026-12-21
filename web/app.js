@@ -1164,6 +1164,15 @@ document.addEventListener("visibilitychange", async () => {
   } catch (_) {}
 });
 
+// Приглашение по ссылке: после входа выдаём роль и перезапускаем приложение с новой ролью
+async function acceptInvite(code) {
+  try {
+    const r = await api("invite_accept", { code });
+    try { history.replaceState(null, "", location.pathname); } catch (_) {}
+    sheet(`<h2>${r.already ? "Приглашение уже принято" : "Добро пожаловать в команду"}</h2><p>Вам открыта роль: <b>${r.role === "teacher" ? "преподаватель" : "администратор"}</b>.</p><button class="btn primary" id="ok">Открыть</button>`, (el) => { q(el, "#ok").onclick = () => location.reload(); });
+  } catch (e) { toast(e.message, true); }
+}
+
 // ---------- старт ----------
 (async function boot() {
   if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#0b0b0d"); tg.setBackgroundColor("#0b0b0d"); } catch (_) {} }
@@ -1179,6 +1188,8 @@ document.addEventListener("visibilitychange", async () => {
     const sp = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
     const certCode = new URLSearchParams(location.search).get("cert") || (sp.startsWith("cert_") ? sp.slice(5) : "");
     if (certCode) certViewSheet(certCode);
+    const invCode = new URLSearchParams(location.search).get("inv") || (sp.startsWith("inv_") ? sp.slice(4) : "");
+    if (invCode) acceptInvite(invCode);
     const propCode = new URLSearchParams(location.search).get("proposal") || (sp.startsWith("prop_") ? sp.slice(5) : "");
     if (propCode) proposalSheet(propCode);
   } catch (e) {

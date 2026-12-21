@@ -1,6 +1,7 @@
 // Обработчик HTTP-запросов функции: CORS, бот, cron и единый эндпоинт действий.
 // Вынесен из index.ts, чтобы index.ts можно было передавать в деплой по ссылке.
-import { cors, fail, getSettings, HttpError, json, upsertTgUser, verifyInitData } from "./core.ts";
+import { auditWrite, cors, db, fail, getSettings, HttpError, json, upsertTgUser, verifyInitData } from "./core.ts";
+import { auditAfter } from "./audit.ts";
 import { handleBot } from "./bot.ts";
 import { handleCron } from "./cron.ts";
 import { publicActions, sessionUser } from "./auth.ts";
@@ -18,7 +19,15 @@ export function makeServe(actions: Record<string, any>) {
       const action = body.action as string;
       // вход в браузере: действия без авторизации (кнопка Telegram, код на почту)
       const pub = publicActions[action];
-      if (pub) return json({ ok: true, data: await pub({ s: await getSettings(), p: body.params ?? {}, token: req.headers.get("x-session") ?? "" }) });
+      if (pub) {
+        const out: any = await pub({ s: await getSettings(), p: body.params ?? {}, token: req.headers.get("x-session") ?? "" });
+        if (action === "auth_email_verify" && out?.created) {
+          const mail = String(body.params?.email ?? "").trim().toLowerCase();
+          const { data: u } = await db.from("users").select("id").eq("email", mail).maybeSingle();
+          await auditWrite({ category: "reg", action, label: "Новый пользователь: вход по почте", subject_id: u?.id ?? null, details: { email: mail } });
+        }
+        return json({ ok: true, data: out });
+      }
       const fn = actions[action];
       if (!fn) fail("Неизвестное действие: " + action, 404);
       const initData = req.headers.get("x-init-data") ?? body.initData ?? "";
@@ -33,6 +42,7 @@ export function makeServe(actions: Record<string, any>) {
       if (!user) user = await upsertTgUser(tg as any) as U;
       const s = await getSettings();
       const result = await fn({ user, s, p: body.params ?? {} });
+      await auditAfter(action, user, body.params ?? {}, result);
       return json({ ok: true, data: result });
     } catch (e) {
       if (e instanceof HttpError) return json({ ok: false, error: e.message }, e.status);

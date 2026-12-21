@@ -67,6 +67,16 @@ export async function handleBot(req: Request): Promise<Response> {
       return json({ ok: true });
     }
   }
+  // Приглашение сотрудника: t.me/<bot>?start=inv_CODE
+  const im = /^\/start\s+inv_([A-Za-z0-9]+)/.exec(msg.text ?? "");
+  if (im && appUrl) {
+    await tgApi("sendMessage", {
+      chat_id: msg.chat.id, parse_mode: "HTML",
+      text: `👋 Вас приглашают в команду <b>${name}</b>. Откройте приложение — доступ откроется сразу.`,
+      reply_markup: { inline_keyboard: [[{ text: "Принять приглашение", web_app: { url: `${appUrl}${appUrl.includes("?") ? "&" : "?"}inv=${encodeURIComponent(im[1])}` } }]] },
+    });
+    return json({ ok: true });
+  }
   // Предложение от менеджера: t.me/<bot>?start=prop_CODE
   const pm = /^\/start\s+prop_([A-Za-z0-9-]+)/.exec(msg.text ?? "");
   if (pm && appUrl) {

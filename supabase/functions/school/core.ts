@@ -194,5 +194,19 @@ export async function upsertTgUser(tg: { id: number; username?: string; first_na
     roles: isBootOwner ? ["owner", "admin"] : [],
   }).select("*").single();
   if (error) throw error;
+  await auditWrite({ category: "reg", action: "register_tg", label: "Новый пользователь: вход через Telegram", subject_id: data.id, details: { username: tg.username ?? null } });
   return data;
+}
+
+// ===== Журнал действий =====
+export type AuditRec = { category: string; action: string; label: string; actor_id?: string | null; subject_id?: string | null; ref_id?: string | null; amount?: number | null; details?: Record<string, unknown> | null };
+/** Запись в журнал. Никогда не ломает основное действие: ошибка записи только пишется в лог функции. */
+export async function auditWrite(r: AuditRec) {
+  try {
+    const { error } = await db.from("audit_log").insert({
+      category: r.category, action: r.action, label: r.label, actor_id: r.actor_id ?? null, subject_id: r.subject_id ?? null,
+      ref_id: r.ref_id ? String(r.ref_id) : null, amount: r.amount != null && !isNaN(Number(r.amount)) ? Math.round(Number(r.amount)) : null, details: r.details ?? null,
+    });
+    if (error) console.error("audit", error.message);
+  } catch (e) { console.error("audit", (e as Error)?.message); }
 }

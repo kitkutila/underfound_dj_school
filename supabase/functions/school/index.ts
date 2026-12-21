@@ -1,7 +1,7 @@
 // UNDERFOUND API: один эндпоинт, действия по ролям. Авторизация — подпись Telegram initData.
 import { NOTIFY_EVENTS, tgSendDocument,
   addDays, cors, db, dropSettingsCache, esc, fail, fmtDateTime, getSettings, HttpError, json, local, localToUtc,
-  notifyStaff, notifyUser, sha256Hex, upsertTgUser, verifyInitData, weekdayOf,
+  auditWrite, notifyStaff, notifyUser, sha256Hex, upsertTgUser, verifyInitData, weekdayOf,
 } from "./core.ts";
 import { handleBot } from "./bot.ts";
 import { handleCron } from "./cron.ts";
@@ -14,6 +14,7 @@ import { makeProposals } from "./proposals.ts";
 import { LEVELS, makeSelfSub, SETUP_KINDS } from "./selfsub.ts";
 import { hoursMs, indivMinutes, lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, teacherPct } from "./pricing.ts";
 import { makeServe } from "./serve.ts";
+import { makeAudit } from "./audit.ts";
 
 type U = { id: string; tg_id: number | null; roles: string[]; first_name: string | null; last_name: string | null; username: string | null; offer_version: number | null; phone: string | null };
 type Ctx = { user: U; s: Record<string, any>; p: Record<string, any> };
@@ -872,6 +873,11 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (p.user_id === user.id && !roles.includes("owner")) fail("Нельзя снять с себя роль фаундера");
     const { data: before } = await db.from("users").select("roles").eq("id", p.user_id).maybeSingle();
     await db.from("users").update({ roles }).eq("id", p.user_id);
+    {
+      const was: string[] = before?.roles ?? [], RN: Record<string, string> = { admin: "администратор", teacher: "преподаватель", owner: "фаундер", student: "ученик" };
+      for (const r of roles.filter((x) => !was.includes(x))) await auditWrite({ category: "staff", action: "role_add", label: `Назначена роль: ${RN[r] ?? r}`, actor_id: user.id, subject_id: p.user_id });
+      for (const r of was.filter((x) => !roles.includes(x))) await auditWrite({ category: "staff", action: "role_remove", label: `Снята роль: ${RN[r] ?? r}`, actor_id: user.id, subject_id: p.user_id });
+    }
     if (roles.includes("admin") && !(before?.roles ?? []).includes("admin")) await notifyUser(p.user_id, "🛠 Вас добавили администратором UNDERFOUND. Откройте приложение и выберите роль «Администратор».");
     if (roles.includes("teacher")) await makeTeacher(p.user_id);
     return { ok: true };
@@ -1310,7 +1316,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
 
 Object.assign(actions, finActions, peopleActions, profileActions);
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions };
-Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H));
+Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }));
 
 async function maybeFinishSub(subId: string) {
   const { data: ls } = await db.from("lessons").select("status").eq("subscription_id", subId);

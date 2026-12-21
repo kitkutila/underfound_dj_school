@@ -103,6 +103,7 @@ async function stockProducts(box, category) {
 async function aTeam(box, sid) {
   if (sid === "teachers") return teamTeachers(box);
   if (sid === "admins") return teamAdmins(box);
+  if (sid === "log") return teamLog(box);
   if (sid === "residents") return teamResidents(box);
   return teamAccess(box);
 }
@@ -114,7 +115,7 @@ async function teamTeachers(box) {
   const [list, setups, reqs, cat, cfg] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list"), api("indiv_catalog", { all: true }).catch(() => ({ topics: [] })), api("settings_get")]);
   const base = baseTerms(cfg);
   const isF = isOwner(), approval = S.settings.team && S.settings.team.teacher_approval;
-  box.innerHTML = `<button class="btn primary" id="addT">+ Добавить преподавателя</button>
+  box.innerHTML = `<div class="row"><button class="btn primary" id="addT">+ Добавить преподавателя</button>${isOwner() ? `<button class="btn" id="invT">Пригласить по ссылке</button>` : ""}</div>
     ${!isF && approval ? `<p class="small muted">Новых преподавателей согласует фаундер.</p>` : ""}
     ${reqs.length ? `<h3>На согласовании</h3>` + reqs.map((r) => `<div class="card"><b>${esc(uname(r.user))}</b>${ulink(r.user)}<p class="small muted">Предложил: ${esc(uname(r.by))}${r.note ? " · " + esc(r.note) : ""}</p>${r.terms ? `<p class="small muted">${termsLine(r.terms, base)}</p>` : ""}
       ${isF ? `<div class="row"><button class="btn sm primary" data-ap="${r.id}">Одобрить</button><button class="btn sm danger" data-rj="${r.id}">Отклонить</button></div>` : `<span class="chip warn">ждёт фаундера</span>`}</div>`).join("") : ""}
@@ -141,6 +142,7 @@ async function teamTeachers(box) {
       <label class="check"><input type="checkbox" data-f="active" ${t.active ? "checked" : ""}> Показывать и записывать</label>
       <button class="btn sm primary" data-save>Сохранить</button></div></details>`).join("") || empty("Преподавателей пока нет.")}`;
   bindOpen(box);
+  if (isF) q(box, "#invT").onclick = () => inviteSheet(box, "teacher");
   q(box, "#addT").onclick = addTeacherSheet;
   box.querySelectorAll("[data-ap]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_request_decide", { id: b.dataset.ap, approve: true }), "Преподаватель добавлен"); renderAdmin(); });
   box.querySelectorAll("[data-rj]").forEach((b) => b.onclick = async () => { await run(() => api("teacher_request_decide", { id: b.dataset.rj, approve: false }), "Отклонено"); renderAdmin(); });
@@ -186,10 +188,12 @@ async function addTeacherSheet() {
 }
 async function teamAdmins(box) {
   const list = await api("users_list", { role: "admin" });
-  box.innerHTML = `${isOwner() ? `<button class="btn primary" id="addA">+ Добавить администратора</button>` : `<p class="small muted">Назначает и снимает администраторов только фаундер.</p>`}
+  box.innerHTML = `${isOwner() ? `<div class="row"><button class="btn primary" id="addA">+ Добавить администратора</button><button class="btn" id="invA">Пригласить по ссылке</button></div><div id="invl"></div>` : `<p class="small muted">Назначает и снимает администраторов только фаундер.</p>`}
     ${list.map((u) => `<div class="card"><div class="row between"><b>${esc(uname(u))}</b>${isOwner() && !u.roles.includes("owner") ? `<button class="btn sm danger" data-rm="${u.id}">Снять роль</button>` : ""}</div>
       <p class="small muted">${ulink(u)}${u.phone ? " · " + esc(u.phone) : ""}</p><p>${rolesChips(u)}</p></div>`).join("") || empty("Администраторов нет.")}`;
   if (isOwner()) {
+    q(box, "#invA").onclick = () => inviteSheet(box, "admin");
+    drawInvites(box);
     q(box, "#addA").onclick = () => {
       let picked = null;
       sheet(`<h2>Добавить администратора</h2><p class="small muted">Человек должен хотя бы раз открыть бота @${esc(S.settings.bot || "")}. Он получит уведомление.</p>
@@ -363,4 +367,60 @@ async function aCerts(box, sid) {
     const d = new Date(c.preferred_at);
     enrollSheet({ student: c.redeemer, kind: c.kind === "subscription" ? "subscription" : "trial", date: localDate(d), hour: Number(d.toLocaleString("en-GB", { timeZone: TZ, hour: "2-digit", hour12: false })), amount: 0 });
   });
+}
+
+// ---------- Приглашения по ссылке ----------
+const INV_ST = { active: ["ждёт", "warn"], used: ["принято", "ok"], revoked: ["отозвано", ""], expired: ["истекло", ""] };
+async function drawInvites(box) {
+  const el = q(box, "#invl"); if (!el) return;
+  let list = []; try { list = await api("invite_list"); } catch (_) { return; }
+  if (!list.length) { el.innerHTML = ""; return; }
+  el.innerHTML = `<h3 style="margin-top:14px">Приглашения по ссылке</h3>` + list.map((i) => `<div class="card"><div class="row between"><b>${i.role === "teacher" ? "Преподаватель" : "Администратор"}${i.note ? " · " + esc(i.note) : ""}</b><span class="chip ${INV_ST[i.status][1]}">${INV_ST[i.status][0]}</span></div>
+    <p class="small muted">${i.used_by ? "Принял(а): " + esc(i.used_by) + " · " : ""}${i.status === "active" ? "до " + fdt(i.expires_at) : fdt(i.created_at)}</p>
+    ${i.status === "active" ? `<button class="btn sm danger" data-ir="${i.id}">Отозвать</button>` : ""}</div>`).join("");
+  el.querySelectorAll("[data-ir]").forEach((b) => b.onclick = async () => { await run(() => api("invite_revoke", { id: b.dataset.ir }), "Приглашение отозвано"); drawInvites(box); });
+}
+function inviteSheet(box, role) {
+  sheet(`<h2>Пригласить по ссылке</h2><p class="small muted">Человеку не нужно заходить заранее: он откроет ссылку, войдёт (Telegram или почта) и получит доступ. Ссылка одноразовая, действует 7 дней.</p>
+    <label>Роль</label><select id="rl"><option value="admin" ${role === "admin" ? "selected" : ""}>Администратор</option><option value="teacher" ${role === "teacher" ? "selected" : ""}>Преподаватель</option></select>
+    <label>Кого приглашаете (для вас, необязательно)</label><input id="nt" placeholder="Например: Аки">
+    <button class="btn primary" id="go">Создать ссылку</button><div id="res"></div>`, (el) => {
+    q(el, "#go").onclick = async () => {
+      const r = await run(() => api("invite_create", { role: val(el, "#rl"), note: val(el, "#nt") }));
+      if (!r) return;
+      q(el, "#go").style.display = "none";
+      q(el, "#res").innerHTML = `<div class="card"><p class="small"><b>Ссылка видна только сейчас</b> — скопируйте и отправьте человеку. Потеряете — создайте новую, а эту отзовите.</p>
+        ${r.tg_link ? `<label>Через Telegram (откроет бота)</label><input id="l1" readonly value="${esc(r.tg_link)}"><button class="btn sm" data-c="l1">Скопировать</button>` : ""}
+        ${r.web_link ? `<label>В браузере (вход через Telegram или почту)</label><input id="l2" readonly value="${esc(r.web_link)}"><button class="btn sm" data-c="l2">Скопировать</button>` : ""}</div>`;
+      q(el, "#res").querySelectorAll("[data-c]").forEach((b) => b.onclick = async () => { const inp = q(el, "#" + b.dataset.c); try { await navigator.clipboard.writeText(inp.value); toast("Ссылка скопирована"); } catch (_) { inp.select(); toast("Скопируйте вручную"); } });
+      drawInvites(box);
+    };
+  });
+}
+
+// ---------- Журнал действий ----------
+const LOG_KEYS = { date: "дата", start_hour: "час", hours: "ч", qty: "шт", reason: "причина", note: "заметка", kind: "тип", day_pair: "дни", key: "раздел", amount: "сумма" };
+const logDetails = (d) => d ? Object.entries(d).filter(([k, v]) => LOG_KEYS[k] && v !== "" && v != null).map(([k, v]) => `${LOG_KEYS[k]}: ${esc(String(v))}`).join(" · ") : "";
+async function teamLog(box) {
+  const st = S.sub.log ||= { cat: "", q: "", rows: [], more: false, cats: [] };
+  box.innerHTML = `<input id="lq" placeholder="Поиск по человеку: имя, @username, телефон" value="${esc(st.q)}"><div class="seg sub" id="lc"></div><div id="ll"><p class="muted">Загрузка…</p></div>`;
+  const load = async (more) => {
+    const r = await api("audit_list", { category: st.cat, q: st.q, before: more && st.rows.length ? st.rows[st.rows.length - 1].id : undefined, limit: 50 });
+    st.rows = more ? st.rows.concat(r.rows) : r.rows; st.more = r.more; st.cats = r.cats; draw();
+  };
+  const draw = () => {
+    q(box, "#lc").innerHTML = [["", "Все"], ...st.cats].map(([k, n]) => `<button data-c="${k}" class="${k === st.cat ? "on" : ""}">${esc(n)}</button>`).join("");
+    q(box, "#lc").querySelectorAll("[data-c]").forEach((b) => b.onclick = () => { st.cat = b.dataset.c; load(false); });
+    const nm = (u) => u ? esc(u.name) + (u.username ? ` <span class="muted">@${esc(u.username)}</span>` : "") : "";
+    q(box, "#ll").innerHTML = (st.rows.map((x) => {
+      const who = [x.actor && "кто: " + nm(x.actor), x.subject && (!x.actor || x.subject.id !== x.actor.id) && "кому: " + nm(x.subject)].filter(Boolean).join(" · ");
+      const det = logDetails(x.details);
+      return `<div class="card"><div class="row between"><b>${esc(x.label)}</b><span class="small muted">${fdt(x.at)}</span></div>
+        <p class="small muted" style="margin:2px 0">${esc((st.cats.find((c) => c[0] === x.category) || [0, ""])[1])}${x.amount ? " · <b>" + money(x.amount) + "</b>" : ""}</p>
+        ${who ? `<p class="small" style="margin:2px 0">${who}</p>` : ""}${det ? `<p class="small muted" style="margin:2px 0">${det}</p>` : ""}</div>`;
+    }).join("") || empty("Записей нет.")) + (st.more ? `<button class="btn" id="lm">Показать ещё</button>` : "");
+    const lm = q(box, "#lm"); if (lm) lm.onclick = () => load(true);
+  };
+  let tm; q(box, "#lq").oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { st.q = e.target.value; load(false); }, 350); };
+  await load(false);
 }

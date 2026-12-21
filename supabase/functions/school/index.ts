@@ -911,7 +911,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!u) fail("Пользователь не найден");
     if (u.roles.includes("teacher")) fail("Уже преподаватель");
     const needApproval = (s.team?.teacher_approval ?? true) && !has(user, "owner");
-    const terms = termsPatch(p);
+    const terms = termsPatch(has(user, "owner") ? p : { ...p, pay_pct: undefined, private_fee: undefined, pay_freq: undefined });
     if (!needApproval) { await makeTeacher(u.id, terms); await notifyUser(u.id, "🎧 Вас добавили преподавателем UNDERFOUND. Откройте приложение и выберите роль «Преподаватель»."); return { status: "added" }; }
     const { data: ex } = await db.from("teacher_requests").select("id").eq("user_id", u.id).eq("status", "pending").maybeSingle();
     if (ex) fail("Заявка уже на согласовании у фаундера");
@@ -943,7 +943,9 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const since = new Date(Date.now() - indivCfg(s).fair_days * 24 * 3600_000).toISOString();
     const { data: ls } = await db.from("lessons").select("teacher_id").is("subscription_id", null).is("moved_from", null).in("status", ["scheduled", "hold", "done", "no_show"]).gte("created_at", since).limit(5000);
     const cnt = new Map<string, number>(); for (const l of ls ?? []) cnt.set(l.teacher_id, (cnt.get(l.teacher_id) ?? 0) + 1);
-    return (data ?? []).map((t: any) => ({ ...t, topic_ids: (tt ?? []).filter((x: any) => x.teacher_id === t.user_id).map((x: any) => x.topic_id), indiv_30d: cnt.get(t.user_id) ?? 0 }));
+    const owner = has(user, "owner");
+    const hide = (t: any) => owner ? t : { ...t, pay_pct: undefined, private_fee: undefined, pay_freq: undefined, private_price: privatePrice(s, t) };
+    return (data ?? []).map((t: any) => hide({ ...t, topic_ids: (tt ?? []).filter((x: any) => x.teacher_id === t.user_id).map((x: any) => x.topic_id), indiv_30d: cnt.get(t.user_id) ?? 0 }));
   },
   async teacher_upsert({ user, p }) {
     need(user, "admin", "owner");
@@ -951,7 +953,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     for (const k of ["display_name", "bio", "style", "mix_links", "active"]) if (p[k] !== undefined) patch[k] = p[k] === "" ? null : p[k];
     if (Array.isArray(p.levels)) patch.levels = p.levels.filter((k: string) => k in LEVELS);
     // контакты и условия: меняют администратор и фаундер; пустое значение возвращает базовое условие
-    Object.assign(patch, termsPatch(Object.fromEntries(["phone", "instagram", "sub_price", "pay_pct", "private_fee", "pay_freq"].filter((k) => p[k] !== undefined).map((k) => [k, p[k]]))));
+    Object.assign(patch, termsPatch(Object.fromEntries(["phone", "instagram", "sub_price", ...(has(user, "owner") ? ["pay_pct", "private_fee", "pay_freq"] : [])].filter((k) => p[k] !== undefined).map((k) => [k, p[k]]))));
     await db.from("teachers").upsert(patch); return { ok: true };
   },
   async setups_list({ user }) {
@@ -1347,7 +1349,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
   async settings_get({ user, s }) {
     need(user, "owner", "admin");
     const { internal: _i, finance, payroll, ...rest } = s;
-    return has(user, "owner") ? { ...rest, finance, payroll } : { ...rest, payroll };
+    return has(user, "owner") ? { ...rest, finance, payroll } : { ...rest };
   },
   async settings_set({ user, p }) {
     need(user, "owner", "admin");
@@ -1384,6 +1386,17 @@ Object.assign(actions, finActions, payoutActions, merchActions, peopleActions, p
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions, refundForPayment };
 const booking = makeBooking(H);
 Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }), booking.actions, makeDebts(H), makeNotif(H), makeAdminPay(H));
+// условия оплаты преподавателей назначает только фаундер: у остальных правила гонорара и процента отбрасываются
+for (const name of ["proposal_create", "subscription_create", "weekend_lesson_create"]) {
+  const fn = (actions as any)[name]; if (!fn) continue;
+  (actions as any)[name] = (c: any) => {
+    if (!has(c.user, "owner")) {
+      const strip = (o: any) => { if (o && typeof o === "object") { delete o.fee; delete o.teacher_pct; } };
+      strip(c.p); strip(c.p?.params);
+    }
+    return fn(c);
+  };
+}
 
 async function maybeFinishSub(subId: string) {
   const { data: ls } = await db.from("lessons").select("status").eq("subscription_id", subId);

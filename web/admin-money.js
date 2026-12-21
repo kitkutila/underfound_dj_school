@@ -15,6 +15,7 @@ function bindMonthBar(box, key) {
 async function aCosts(box, sid) {
   if (sid === "payroll") return costsPayroll(box);
   if (sid === "admpay") return costsAdminPay(box);
+  if (sid === "mypay") return costsMyPay(box);
   if (sid === "adv") return costsAdvances(box);
   if (sid === "rent") return costsRent(box);
   return costsExpenses(box, sid);
@@ -332,7 +333,7 @@ async function aDebts(box) {
   const st = S.sub.debt ||= { status: "open" };
   box.innerHTML = `<p class="muted">Загрузка…</p>`;
   const d = await api("debts_list", { status: st.status || undefined });
-  const KIND = { rental: "Аренда", weekend_lesson: "Индив" }, ST = { open: ["не возвращён", "warn"], paid: ["погашен", "ok"], charged: ["к удержанию из зарплаты админа", "bad"], deducted: ["списан из зарплаты админа", "bad"] };
+  const KIND = { rental: "Аренда", weekend_lesson: "Индив" }, ST = { open: ["не возвращён", "warn"], paid: ["погашен", "ok"], charged: ["к удержанию из зарплаты админа", "bad"], deducted: ["списан из зарплаты админа", "bad"], covered: ["админ закрыл сам", "ok"] };
   box.innerHTML = `<div class="seg sub" id="ds">${[["open", "Открытые"], ["", "Все"]].map(([k, n]) => `<button data-s="${k}" class="${(st.status || "") === k ? "on" : ""}">${n}</button>`).join("")}</div>
     <div class="card"><div class="row between"><b>Открытые долги</b><b>${money(d.open_total)}</b></div>
     ${isOwner() && d.by_admin.length ? d.by_admin.map((a) => `<p class="small muted" style="margin:2px 0">${esc(a.name)}: открыто ${money(a.open)}${a.charged ? `, <b>к удержанию из зп ${money(a.charged)}</b>` : ""}${a.deducted ? `, списано ${money(a.deducted)}` : ""}</p>`).join("") : ""}</div>
@@ -340,9 +341,15 @@ async function aDebts(box) {
       <p class="small muted">${esc(KIND[x.purpose] || "Платёж")} · записал(а): ${esc(x.added_by_name)} · ${fdt(x.created_at)}</p>
       <p class="small">${esc(x.comment || "")}</p>
       <p class="small"><span class="chip ${ST[x.status][1]}">${ST[x.status][0]}</span>${x.closed_by_name ? ` <span class="muted">${esc(x.closed_by_name)}${x.note ? ": " + esc(x.note) : ""}</span>` : ""}</p>
-      ${x.status === "open" ? `<div class="row wrap"><button class="btn sm primary" data-ds="${x.id}">Долг погашен</button>${isOwner() ? `<button class="btn sm danger" data-dc="${x.id}">Удержать из зарплаты админа</button>` : ""}</div>` : ""}</div>`).join("") || empty("Долгов нет.")}`;
+      ${isOwner() && x.status === "charged" ? `<button class="btn sm" data-dv="${x.id}">Админ закрыл сам</button>` : ""}
+      ${x.status === "open" ? `<div class="row wrap"><button class="btn sm primary" data-ds="${x.id}">Долг погашен</button>${isOwner() ? `<button class="btn sm" data-dv="${x.id}">Админ закрыл сам</button><button class="btn sm danger" data-dc="${x.id}">Удержать из зарплаты админа</button>` : ""}</div>` : ""}</div>`).join("") || empty("Долгов нет.")}`;
   box.querySelectorAll("[data-s]").forEach((b) => b.onclick = () => { st.status = b.dataset.s; aDebts(box); });
   box.querySelectorAll("[data-ds]").forEach((b) => b.onclick = async () => { await run(() => api("debt_settle", { id: b.dataset.ds }), "Долг закрыт"); aDebts(box); });
+  box.querySelectorAll("[data-dv]").forEach((b) => b.onclick = () => sheet(`<h2>Админ закрыл долг сам?</h2><p class="small muted">Админ внёс эту сумму школе до выплаты зарплаты. Долг считается закрытым и из зарплаты не удерживается.</p>
+    <label>Комментарий</label><input id="n"><button class="btn primary" id="go">Да, закрыт</button><button class="btn ghost" id="no">Отмена</button>`, (el) => {
+    q(el, "#no").onclick = closeSheet;
+    q(el, "#go").onclick = async () => { await run(() => api("debt_cover", { id: b.dataset.dv, note: val(el, "#n") }), "Долг закрыт"); closeSheet(); aDebts(box); };
+  }));
   box.querySelectorAll("[data-dc]").forEach((b) => b.onclick = () => sheet(`<h2>Удержать из зарплаты админа?</h2><p class="small muted">Долг считается полученным. Администратор получит уведомление, сумму удержите при расчёте его зарплаты.</p>
     <label>Комментарий</label><input id="n"><button class="btn danger" id="go">Удержать</button><button class="btn ghost" id="no">Отмена</button>`, (el) => {
     q(el, "#no").onclick = closeSheet;
@@ -385,4 +392,16 @@ async function costsAdminPay(box) {
       q(el, "#go").onclick = async () => { await run(() => api("admin_pay_do", { user_id: a.user_id, month: ym, note: val(el, "#n") }), "Выплата записана"); closeSheet(); renderAdmin(); };
     });
   });
+}
+
+// своя зарплата: каждый видит только свою
+async function costsMyPay(box) {
+  const d = await api("my_pay");
+  box.innerHTML = `<div class="card"><div class="row between"><b>Оклад</b><b>${money(d.salary)}</b></div>
+    ${d.bonuses.map((b) => `<div class="list-item row between"><span>Бонус: ${esc(b.comment || "")}</span><b>+${money(b.amount)}</b></div>`).join("")}
+    ${d.adv_left ? `<p class="small">Аванс к вычету: <b>−${money(d.adv_left)}</b></p>` : ""}
+    ${d.debts.length ? `<p class="small">Невозвращённые долги, которые вы записали: <b>${money(d.debts.reduce((s, x) => s + x.amount, 0))}</b>. Если ученик не вернёт, сумма удерживается из зарплаты. Можно закрыть самому, сообщите фаундеру.</p>` : ""}
+    <p class="small muted">Расчёт за текущий месяц, выплата после его конца. К выплате примерно: <b>${money(d.net)}</b></p></div>
+    <h3 style="margin-top:14px">Выплаты</h3>
+    ${d.history.map((h) => `<div class="card"><div class="row between"><b>${ymLabel(h.month)}</b><b>${money(h.paid)}</b></div><p class="small muted">оклад ${money(h.salary)}${h.bonus ? ` · бонусы +${money(h.bonus)}` : ""}${h.advances ? ` · аванс −${money(h.advances)}` : ""}${h.debts ? ` · долги −${money(h.debts)}` : ""}</p></div>`).join("") || empty("Выплат пока не было.")}`;
 }

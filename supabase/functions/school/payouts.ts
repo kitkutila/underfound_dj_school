@@ -31,6 +31,7 @@ export const payoutActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!(amount > 0) || amount > 10_000_000) fail("Укажите сумму аванса");
     const { data: t0 } = await db.from("users").select("id,first_name,last_name,username,roles").eq("id", p.user_id ?? p.teacher_id).maybeSingle();
     if (!t0 || !(t0.roles ?? []).some((r: string) => ["teacher", "admin", "owner"].includes(r))) fail("Выберите сотрудника");
+    if (!has(user, "owner") && (t0.roles ?? []).some((r: string) => r === "admin" || r === "owner")) fail("Аванс админу или фаундеру записывает только фаундер");
     const t = { user_id: t0.id, display_name: uname(t0) };
     const comment = p.comment ? String(p.comment).trim().slice(0, 300) : null;
     const { data: ins } = await db.from("teacher_advances").insert({ teacher_id: t!.user_id, amount, left_amount: amount, comment, created_by: user.id }).select("id").single();
@@ -44,11 +45,12 @@ export const payoutActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     need(user, "admin", "owner");
     let q = db.from("teacher_advances").select("*").order("created_at", { ascending: false }).limit(200);
     if (p.teacher_id) q = q.eq("teacher_id", p.teacher_id);
+    if (!has(user, "owner")) q = q.eq("created_by", user.id); // админ видит только те авансы, которые записал сам
     const { data } = await q;
     const ids = [...new Set((data ?? []).flatMap((x: any) => [x.teacher_id, x.created_by]).filter(Boolean))] as string[];
     const names = new Map<string, string>();
     if (ids.length) { const { data: us } = await db.from("users").select("id,first_name,last_name,username").in("id", ids); for (const u of us ?? []) names.set(u.id, uname(u)); }
-    const { data: staff } = await db.from("users").select("id,first_name,last_name,username,roles").overlaps("roles", ["teacher", "admin", "owner"]);
+    const { data: staff } = await db.from("users").select("id,first_name,last_name,username,roles").overlaps("roles", has(user, "owner") ? ["teacher", "admin", "owner"] : ["teacher"]);
     const ts = (staff ?? []).map((u: any) => ({ user_id: u.id, display_name: nameWithRole(u), active: true }));
     const rows = (data ?? []).map((x: any) => ({ ...x, teacher: names.get(x.teacher_id) ?? "—", author: x.created_by ? names.get(x.created_by) ?? null : null }));
     const left = new Map<string, number>();

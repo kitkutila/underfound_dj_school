@@ -47,6 +47,15 @@ export function makeAdminPay(H: any) {
       }
       return { month: mk, admins, total: sum(admins.filter((a) => !a.paid).map((a) => a.salary + a.bonus)) };
     },
+    /** Своя зарплата: каждый сотрудник видит только свою */
+    async my_pay({ user }: Ctx) {
+      H.need(user, "admin", "owner");
+      const mk = local(new Date()).date.slice(0, 7);
+      const c = await calc(user.id, mk);
+      const { data: hist } = await db.from("admin_payouts").select("month,salary,bonus,advances,debts,reimbursed,paid,paid_at").eq("user_id", user.id).order("month", { ascending: false }).limit(12);
+      const { data: debts } = await db.from("debts").select("amount,status,created_at,comment").eq("added_by", user.id).in("status", ["open", "charged"]).order("created_at", { ascending: false });
+      return { month: mk, salary: c.salary, bonuses: c.bonuses.map((b: any) => ({ amount: b.amount, comment: b.comment })), bonus: c.bonus, adv_left: c.advLeft, debts: debts ?? [], net: c.net, history: hist ?? [] };
+    },
     async admin_pay_terms_set({ user, p }: Ctx) {
       H.need(user, "owner");
       const salary = Math.round(Number(p.salary));

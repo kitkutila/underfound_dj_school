@@ -265,7 +265,7 @@ async function aTeam(box, sid) {
 const rolesChips = (u) => (u.roles || []).map((r) => `<span class="chip ${r === "owner" ? "acc" : ""}">${ROLE_NAME[r] || r}</span>`).join(" ");
 // Базовые условия преподавателей (из Настроек) — подставляются, пока у преподавателя не задано своё
 const baseTerms = (cfg) => ({ sub: cfg.prices.subscription, studio: cfg.prices.rental_2h ?? 20000, pct: (cfg.payroll || {}).teacher_pct ?? 50, fee: (cfg.payroll || {}).private_fee ?? 20000 });
-const termsLine = (x, base) => [x.display_name && "имя: " + esc(x.display_name), x.phone && esc(x.phone), x.instagram && esc(x.instagram), `абонемент ${money(x.sub_price ?? base.sub)}`, `${x.pay_pct ?? base.pct}%`, `частный: гонорар ${money(x.private_fee ?? base.fee)}`].filter(Boolean).join(" · ");
+const termsLine = (x, base) => [x.display_name && "имя: " + esc(x.display_name), x.phone && esc(x.phone), x.instagram && esc(x.instagram), `абонемент ${money(x.sub_price ?? base.sub)}`, ...(isOwner() ? [`${x.pay_pct ?? base.pct}%`, `частный: гонорар ${money(x.private_fee ?? base.fee)}`] : [])].filter(Boolean).join(" · ");
 async function teamTeachers(box) {
   const [list, setups, reqs, cat, cfg] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list"), api("indiv_catalog", { all: true }).catch(() => ({ topics: [] })), api("settings_get")]);
   const base = baseTerms(cfg);
@@ -275,7 +275,7 @@ async function teamTeachers(box) {
     ${reqs.length ? `<h3>На согласовании</h3>` + reqs.map((r) => `<div class="card"><b>${esc(uname(r.user))}</b>${ulink(r.user)}<p class="small muted">Предложил: ${esc(uname(r.by))}${r.note ? " · " + esc(r.note) : ""}</p>${r.terms ? `<p class="small muted">${termsLine(r.terms, base)}</p>` : ""}
       ${isF ? `<div class="row"><button class="btn sm primary" data-ap="${r.id}">Одобрить</button><button class="btn sm danger" data-rj="${r.id}">Отклонить</button></div>` : `<span class="chip warn">ждёт фаундера</span>`}</div>`).join("") : ""}
     <h3 style="margin-top:16px">Анкеты преподавателей <span class="muted">${list.length}</span></h3>
-    ${list.map((t) => `<details class="card" data-k="t-${t.user_id}" ${isOpen("t-" + t.user_id) ? "open" : ""}><summary>${esc(t.display_name || uname(t.user))}<span class="chip ok">${t.pay_pct ?? base.pct}% · частный ${money((t.private_fee ?? base.fee) + base.studio)}</span>${t.active ? "" : ' <span class="chip">скрыт</span>'} <span class="chip" title="индивов за 30 дней">индивов: ${t.indiv_30d ?? 0}</span></summary>
+    ${list.map((t) => `<details class="card" data-k="t-${t.user_id}" ${isOpen("t-" + t.user_id) ? "open" : ""}><summary>${esc(t.display_name || uname(t.user))}<span class="chip ok">${isOwner() ? `${t.pay_pct ?? base.pct}% · ` : ""}частный ${money(isOwner() ? (t.private_fee ?? base.fee) + base.studio : t.private_price)}</span>${t.active ? "" : ' <span class="chip">скрыт</span>'} <span class="chip" title="индивов за 30 дней">индивов: ${t.indiv_30d ?? 0}</span></summary>
       <div data-t="${t.user_id}">
       <label>Имя на сайте</label><input data-f="display_name" value="${esc(t.display_name || "")}">
       <label>Стиль</label><input data-f="style" value="${esc(t.style || "")}" placeholder="House, Techno…">
@@ -286,11 +286,11 @@ async function teamTeachers(box) {
       <h3 style="margin:14px 0 4px">Условия</h3>
       <p class="small muted">Пустое поле — базовое условие из Настроек (оно подставлено серым).</p>
       <label>Цена абонемента (8 уроков), ₸</label><input data-f="sub_price" type="number" min="0" value="${t.sub_price ?? ""}" placeholder="${base.sub}">
-      <label>Процент преподавателя от абонемента, %</label><input data-f="pay_pct" type="number" min="0" max="100" value="${t.pay_pct ?? ""}" placeholder="${base.pct}">
-      <label>Гонорар за 1 частный урок, ₸</label><input data-f="private_fee" type="number" min="0" value="${t.private_fee ?? ""}" placeholder="${base.fee}">
-      <p class="small muted">Частный урок для ученика = гонорар преподавателя + студия (${money(base.studio)}): сейчас ${money((t.private_fee ?? base.fee) + base.studio)}. За пробный урок вся оплата ученика уходит преподавателю, доплата за перенос остаётся школе.</p>
-      <label>Выплата зарплаты</label><select data-f="pay_freq"><option value="monthly" ${t.pay_freq !== "twice" ? "selected" : ""}>Раз в месяц (за весь месяц)</option><option value="twice" ${t.pay_freq === "twice" ? "selected" : ""}>Два раза в месяц (1–15 и 16–конец)</option></select>
-      <p class="small muted">Курсы и частные уроки копятся и выплачиваются вместе. Разовая просьба выплатить раньше — это аванс («Затраты → Авансы»), он вычтется из ближайшей выплаты.</p>
+      ${isOwner() ? `<label>Процент преподавателя от абонемента, %</label><input data-f="pay_pct" type="number" min="0" max="100" value="${t.pay_pct ?? ""}" placeholder="${base.pct}">` : ""}
+      ${isOwner() ? `<label>Гонорар за 1 частный урок, ₸</label><input data-f="private_fee" type="number" min="0" value="${t.private_fee ?? ""}" placeholder="${base.fee}">` : ""}
+      ${isOwner() ? `<p class="small muted">Частный урок для ученика = гонорар преподавателя + студия (${money(base.studio)}): сейчас ${money((t.private_fee ?? base.fee) + base.studio)}. За пробный урок вся оплата ученика уходит преподавателю, доплата за перенос остаётся школе.</p>` : `<p class="small muted">Частный урок для ученика: ${money(t.private_price)}. Условия оплаты преподавателя назначает фаундер.</p>`}
+      ${isOwner() ? `<label>Выплата зарплаты</label><select data-f="pay_freq"><option value="monthly" ${t.pay_freq !== "twice" ? "selected" : ""}>Раз в месяц (за весь месяц)</option><option value="twice" ${t.pay_freq === "twice" ? "selected" : ""}>Два раза в месяц (1–15 и 16–конец)</option></select>` : ""}
+      ${isOwner() ? `<p class="small muted">Курсы и частные уроки копятся и выплачиваются вместе. Разовая просьба выплатить раньше — это аванс («Затраты → Авансы»), он вычтется из ближайшей выплаты.</p>` : ""}
       <label>Темы индивов</label>${(cat.topics || []).map((tp) => `<label class="check"><input type="checkbox" data-tp="${tp.id}" ${(t.topic_ids || []).includes(tp.id) ? "checked" : ""}> <span>${esc(tp.name)}</span></label>`).join("") || `<p class="small muted">Темы добавляются в Настройках.</p>`}
       <p class="small muted">Заявки на индивы приходят только по отмеченным темам и только в окна преподавателя в Пт–Вс (их он задаёт в своём кабинете). «Индивов» — сколько он провёл или получил за 30 дней: по нему распределяем новые заявки поровну.</p>
       <label>Уровни, которые ведёт (для самостоятельной записи на абонемент)</label>${Object.entries(LEVEL_LBL).map(([k, l]) => `<label class="check"><input type="checkbox" data-lv="${k}" ${(t.levels || []).includes(k) ? "checked" : ""}> <span>${l}</span></label>`).join("")}
@@ -321,9 +321,9 @@ async function addTeacherSheet() {
     <label>Instagram</label><input id="ig" placeholder="@ник">
     <h3 style="margin:14px 0 4px">Условия</h3><p class="small muted">Пустое поле — базовое условие (подставлено серым). Потом их можно изменить в анкете.</p>
     <label>Цена абонемента (8 уроков), ₸</label><input id="sp" type="number" min="0" placeholder="${base.sub}">
-    <label>Процент преподавателя от абонемента, %</label><input id="pp" type="number" min="0" max="100" placeholder="${base.pct}">
-    <label>Гонорар за 1 частный урок, ₸</label><input id="pf" type="number" min="0" placeholder="${base.fee}">
-    <p class="small muted">Частный урок для ученика = гонорар + студия (${money(base.studio)}), по умолчанию ${money(base.fee + base.studio)}.</p>
+    ${isOwner() ? `<label>Процент преподавателя от абонемента, %</label><input id="pp" type="number" min="0" max="100" placeholder="${base.pct}">
+    <label>Гонорар за 1 частный урок, ₸</label><input id="pf" type="number" min="0" placeholder="${base.fee}">` : ""}
+      ${isOwner() ? `<p class="small muted">Частный урок для ученика = гонорар + студия (${money(base.studio)}), по умолчанию ${money(base.fee + base.studio)}.</p>` : `<p class="small muted">Частный урок для ученика: ${money(t.private_price)}. Условия оплаты преподавателя назначает фаундер.</p>`}
     <label>Комментарий для фаундера (необязательно)</label><input id="nt" placeholder="Стиль, опыт, на каком сетапе">
     <button class="btn primary" id="go" disabled>Добавить</button>`, (el) => {
     let t; q(el, "#sq").oninput = () => { clearTimeout(t); t = setTimeout(async () => {

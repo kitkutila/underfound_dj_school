@@ -44,7 +44,9 @@ export function makeDebts(H: any) {
       const { data: ps } = pids.length ? await db.from("payments").select("id,purpose,ref_id").in("id", pids) : { data: [] };
       const out = rows.map((x: any) => ({ ...x, debtor: nm(x.debtor_id), added_by_name: nm(x.added_by), closed_by_name: x.closed_by ? nm(x.closed_by) : null, purpose: (ps ?? []).find((y: any) => y.id === x.payment_id)?.purpose ?? null }));
       const by: Record<string, { id: string; name: string; open: number; charged: number; deducted: number }> = {};
-      for (const x of rows) { const k = x.added_by ?? "—"; by[k] ??= { id: k, name: nm(x.added_by), open: 0, charged: 0, deducted: 0 }; if (x.status === "open") by[k].open += x.amount; if (x.status === "charged") by[k].charged += x.amount; if (x.status === "deducted") by[k].deducted += x.amount; }
+      for (const x of rows) {
+        if (!isOwner(user) && x.added_by !== user.id) continue;
+        const k = x.added_by ?? "—"; by[k] ??= { id: k, name: nm(x.added_by), open: 0, charged: 0, deducted: 0 }; if (x.status === "open") by[k].open += x.amount; if (x.status === "charged") by[k].charged += x.amount; if (x.status === "deducted") by[k].deducted += x.amount; }
       return { rows: out, by_admin: Object.values(by), open_total: rows.filter((x: any) => x.status === "open").reduce((a: number, x: any) => a + x.amount, 0) };
     },
     /** Долг погашен учеником */
@@ -55,6 +57,16 @@ export function makeDebts(H: any) {
       await db.from("payments").update({ status: "approved", reviewed_by: user.id, reviewed_at: new Date().toISOString() }).eq("id", d!.payment_id).eq("status", "debt");
       await db.from("debts").update({ status: "paid", closed_at: new Date().toISOString(), closed_by: user.id, note: String(p.note ?? "").slice(0, 300) || null }).eq("id", d!.id);
       await notifyUser(d!.debtor_id, `✅ Долг ${money(d!.amount)} закрыт, спасибо!`);
+      return { ok: true };
+    },
+    /** Админ сам закрыл долг до выплаты зарплаты (внёс деньги школе): из зарплаты ничего не удерживается */
+    async debt_cover({ user, p }: Ctx) {
+      H.need(user, "owner");
+      const { data: d } = await db.from("debts").select("*").eq("id", p.id).maybeSingle();
+      if (!d || !["open", "charged"].includes(d.status)) fail("Долг не найден или уже закрыт");
+      await db.from("payments").update({ status: "approved", reviewed_by: user.id, reviewed_at: new Date().toISOString() }).eq("id", d!.payment_id).eq("status", "debt");
+      await db.from("debts").update({ status: "covered", closed_at: new Date().toISOString(), closed_by: user.id, note: String(p.note ?? "").slice(0, 300) || null }).eq("id", d!.id);
+      if (d!.added_by) await notifyUser(d!.added_by, `✅ Долг ${money(d!.amount)} закрыт вами лично. Из зарплаты он удерживаться не будет.`, false);
       return { ok: true };
     },
     /** Ученик не вернул долг: сумма удерживается из зарплаты администратора, который его записал (решает фаундер) */

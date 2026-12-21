@@ -86,11 +86,11 @@ async function offerBuilder(pre = {}) {
     <details id="rule" style="border:1px solid var(--line,#333);border-radius:12px;padding:10px 12px;margin:10px 0" ${hasRule ? "open" : ""}><summary><b>Разовое правило</b> <span class="small muted">— свои условия только для этой записи</span></summary>
       <div id="rIndiv"><p class="small muted">Стоимость урока = аренда студии + гонорар преподавателя.</p>
         <label>Аренда студии, ₸</label><input id="ruStudio" type="number" min="0" value="${P.studio ?? ""}">
-        <label>Гонорар преподавателя, ₸</label><input id="ruFee" type="number" min="0" value="${P.fee ?? ""}">
+        ${isOwner() ? `<label>Гонорар преподавателя, ₸</label><input id="ruFee" type="number" min="0" value="${P.fee ?? ""}">` : ""}
         <p class="small" id="ruSum"></p></div>
       <div id="rRent"><label>Стоимость аренды, ₸</label><input id="ruRent" type="number" min="0" value="${P.rental_price ?? ""}"><p class="small muted">Доп. оборудование добавится сверху.</p></div>
       <div id="rSub"><label>Стоимость абонемента, ₸</label><input id="ruPrice" type="number" min="0" value="${P.price ?? ""}">
-        <label>Процент преподавателя, %</label><input id="ruPct" type="number" min="0" max="100" value="${P.teacher_pct ?? ""}">
+        ${isOwner() ? `<label>Процент преподавателя, %</label><input id="ruPct" type="number" min="0" max="100" value="${P.teacher_pct ?? ""}">` : ""}
         <p class="small muted">Преподаватель, день и время выбраны выше.</p></div>
       <p class="small muted">Пустое поле — как обычно (серым показано, сколько получится).</p></details>
     <label>Своя итоговая сумма, ₸ (пусто — по прайсу)</label><input id="amt" type="number" min="0" placeholder="по прайсу" value="">
@@ -126,13 +126,13 @@ async function offerBuilder(pre = {}) {
     const setGo = (on) => { q(el, "#go").disabled = !on; q(el, "#enr").disabled = !on; };
     // серым показываем, сколько получится без правила (по условиям преподавателя и прайсу)
     const ruleHints = () => {
-      const tt = teachers.find((x) => x.user_id === val(el, "#t")) || {}, studio = rentSum(2), fee = tt.private_fee ?? base.fee, n = Number(val(el, "#n")) || 0;
-      q(el, "#ruStudio").placeholder = studio; q(el, "#ruFee").placeholder = fee;
-      q(el, "#ruRent").placeholder = rentSum(n); q(el, "#ruPrice").placeholder = tt.sub_price ?? base.sub; q(el, "#ruPct").placeholder = tt.pay_pct ?? base.pct;
-      const sum = (Number(val(el, "#ruStudio")) || (val(el, "#ruStudio") === "0" ? 0 : studio)) + (Number(val(el, "#ruFee")) || (val(el, "#ruFee") === "0" ? 0 : fee));
+      const tt = teachers.find((x) => x.user_id === val(el, "#t")) || {}, studio = rentSum(2), fee = isOwner() ? (tt.private_fee ?? base.fee) : Math.max(0, (tt.private_price ?? 0) - studio), n = Number(val(el, "#n")) || 0;
+      q(el, "#ruStudio").placeholder = studio; if (q(el, "#ruFee")) q(el, "#ruFee").placeholder = fee;
+      q(el, "#ruRent").placeholder = rentSum(n); q(el, "#ruPrice").placeholder = tt.sub_price ?? base.sub; if (q(el, "#ruPct")) q(el, "#ruPct").placeholder = tt.pay_pct ?? base.pct;
+      const sum = (Number(val(el, "#ruStudio")) || (val(el, "#ruStudio") === "0" ? 0 : studio)) + ((q(el, "#ruFee") && Number(val(el, "#ruFee"))) || (q(el, "#ruFee") && val(el, "#ruFee") === "0" ? 0 : fee));
       q(el, "#ruSum").innerHTML = `Стоимость урока: <b>${money(sum)}</b>`;
     };
-    ["#ruStudio", "#ruFee", "#ruRent", "#ruPrice", "#ruPct", "#t", "#n"].forEach((s) => q(el, s).addEventListener("input", ruleHints));
+    ["#ruStudio", "#ruFee", "#ruRent", "#ruPrice", "#ruPct", "#t", "#n"].forEach((s) => q(el, s) && q(el, s).addEventListener("input", ruleHints));
     q(el, "#t").addEventListener("change", ruleHints);
     const sync = () => {
       const k = val(el, "#kind"), isR = k === "rental";

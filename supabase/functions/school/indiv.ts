@@ -1,7 +1,7 @@
 // Индивидуальные уроки: резидент выбирает преподавателя, тему и время → предложение подходящим преподавателям.
 // Справедливость: первые N минут предложение видят преподаватели с наименьшей загрузкой за 30 дней, потом все подходящие.
 import { db, esc, fail, fmtDateTime, local, localToUtc, notifyStaff, notifyUser, weekdayOf } from "./core.ts";
-import { privatePrice } from "./pricing.ts";
+import { hoursMs, indivMinutes, privatePrice } from "./pricing.ts";
 
 const HOUR = 3600_000;
 export const indivCfg = (s: any) => ({ first_minutes: 15, total_minutes: 180, first_count: 2, min_lead_hours: 4, window_days: 21, max_slots: 5, max_open: 3, fair_days: 30, ...(s?.indiv ?? {}) });
@@ -92,7 +92,7 @@ export function makeIndiv(H: any) {
       const fit: string[] = [];
       for (const st of times) {
         const L = local(st);
-        const blockMs = lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: new Date(+st + o.hours * HOUR).toISOString() });
+        const blockMs = lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: new Date(+st + hoursMs(o.hours)).toISOString() });
         const end = L.hour + blockMs / HOUR;
         if (!(av ?? []).some((a: any) => a.teacher_id === t.user_id && a.weekday === L.weekday && a.start_hour <= L.hour && a.end_hour >= end)) continue;
         if (!lessonFree(s, busy, t.user_id, t.setup_id, st, undefined, blockMs)) continue;
@@ -145,7 +145,7 @@ export function makeIndiv(H: any) {
       return {
         topics: (topics ?? []).filter((t: any) => all || t.active),
         teachers: (ts ?? []).filter((t: any) => t.user_id !== user.id).map(({ private_fee: _pf, ...t }: any) => ({ ...t, price: privatePrice(s, { private_fee: _pf }), topic_ids: (tt ?? []).filter((x: any) => x.teacher_id === t.user_id).map((x: any) => x.topic_id) })),
-        dates, price: privatePrice(s), hours: s.schedule.lesson_minutes / 60,
+        dates, price: privatePrice(s), hours: indivMinutes(s) / 60,
         cfg: { max_slots: conf.max_slots, min_lead_hours: conf.min_lead_hours, first_minutes: conf.first_minutes, total_minutes: conf.total_minutes },
       };
     },
@@ -161,7 +161,7 @@ export function makeIndiv(H: any) {
         if (+st < Date.now() + conf.min_lead_hours * HOUR || +st > Date.now() + conf.window_days * 24 * HOUR) continue;
         slots.push(st.toISOString());
       }
-      const cands = slots.length ? await match(s, { teacherId: p.teacher_id || null, topicId: p.topic_id || null, slots, studentId: user.id, hours: s.schedule.lesson_minutes / 60 }) : [];
+      const cands = slots.length ? await match(s, { teacherId: p.teacher_id || null, topicId: p.topic_id || null, slots, studentId: user.id, hours: indivMinutes(s) / 60 }) : [];
       const free = new Set(cands.flatMap((c) => c.slots));
       return { date, hours: hrs.map((h: number) => { const iso = localToUtc(date, h).toISOString(); return { hour: h, iso, free: free.has(iso) }; }) };
     },
@@ -172,7 +172,7 @@ export function makeIndiv(H: any) {
       const slots = checkSlots(s, conf, p.slots);
       const teacherId = p.teacher_id || null, topicId = p.topic_id || null;
       if (topicId) { const { data: tp } = await db.from("lesson_topics").select("id").eq("id", topicId).eq("active", true).maybeSingle(); if (!tp) fail("Тема не найдена"); }
-      const hours = s.schedule.lesson_minutes / 60;
+      const hours = indivMinutes(s) / 60;
       const cands = await match(s, { teacherId, topicId, slots, studentId: user.id, hours });
       if (!cands.length) fail("Сейчас никто не подходит — выберите другие часы или запишитесь через менеджера");
       const now = Date.now();
@@ -233,7 +233,7 @@ export function makeIndiv(H: any) {
         if (!t) return fail("Преподаватель не найден");
         const pol = policyOf(s), amount = privatePrice(s, t);
         const { data: l, error } = await db.from("lessons").insert({
-          student_id: r.student_id, teacher_id: user.id, setup_id: t.setup_id, starts_at: at.toISOString(), ends_at: new Date(+at + Number(r.hours) * HOUR).toISOString(),
+          student_id: r.student_id, teacher_id: user.id, setup_id: t.setup_id, starts_at: at.toISOString(), ends_at: new Date(+at + hoursMs(r.hours)).toISOString(),
           status: amount > 0 ? "hold" : "scheduled", hold_expires_at: amount > 0 ? new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString() : null,
           xfer_max: pol.indiv_xfer_max, xfer_pct: pol.indiv_xfer_pct, xfer_days: pol.indiv_xfer_days,
         }).select("*").single();

@@ -12,7 +12,7 @@ import { publicActions, sessionUser } from "./auth.ts";
 import { indivCfg, makeIndiv } from "./indiv.ts";
 import { makeProposals } from "./proposals.ts";
 import { LEVELS, makeSelfSub, SETUP_KINDS } from "./selfsub.ts";
-import { lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, teacherPct } from "./pricing.ts";
+import { hoursMs, indivMinutes, lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, teacherPct } from "./pricing.ts";
 import { makeServe } from "./serve.ts";
 
 type U = { id: string; tg_id: number | null; roles: string[]; first_name: string | null; last_name: string | null; username: string | null; offer_version: number | null; phone: string | null };
@@ -62,6 +62,9 @@ const overlap = (a1: number, a2: number, b1: number, b2: number) => a1 < b2 && b
 function lessonBlockMs(s: any, l: any): number {
   const slot = s.schedule.slot_minutes * 60_000;
   const dur = l?.ends_at ? new Date(l.ends_at).getTime() - new Date(l.starts_at).getTime() : 0;
+  // курсовой урок (≤ lesson_minutes): длительность + запас слота (90 + 30 = 120);
+  // частный (длиннее): длительность + запас аренды (110 + 10 = 120, как аренда на 2 часа)
+  if (dur > s.schedule.lesson_minutes * 60_000) return Math.max(slot, dur + rentalBufMs(s.schedule));
   const pad = Math.max(0, slot - s.schedule.lesson_minutes * 60_000);
   return Math.max(slot, dur + pad);
 }
@@ -939,10 +942,10 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const out: any[] = [];
     if (p.kind === "trial" || p.kind === "weekend") {
       const d = p.date; const busy = await busyIn(localToUtc(d, 0).toISOString(), localToUtc(addDays(d, 1), 0).toISOString());
-      const hrs = p.kind === "weekend" && p.hours ? Number(p.hours) : s.schedule.lesson_minutes / 60;
+      const hrs = p.kind === "weekend" ? (p.hours ? Number(p.hours) : indivMinutes(s) / 60) : s.schedule.lesson_minutes / 60;
       for (const h of startHours(s)) {
         const st = localToUtc(d, h);
-        const blk = lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: new Date(st.getTime() + hrs * 3600_000).toISOString() });
+        const blk = lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: new Date(st.getTime() + hoursMs(hrs)).toISOString() });
         const ok = st.getTime() > Date.now() && lessonFree(s, busy, t.user_id, t.setup_id, st, undefined, blk) && (p.kind === "weekend" || await teacherAvailable(t.user_id, weekdayOf(d), h, s));
         out.push({ hour: h, ok, dates: [d] });
       }
@@ -1002,12 +1005,12 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (!s.schedule.rental_days.includes(weekdayOf(p.date))) fail("Доп. урок можно поставить только в Пт–Вс");
     const { data: t } = await db.from("teachers").select("*").eq("user_id", p.teacher_id).single();
     const pol = policyOf(s);
-    const hours = p.hours != null && p.hours !== "" ? Number(p.hours) : s.schedule.lesson_minutes / 60;
+    const hours = p.hours != null && p.hours !== "" ? Number(p.hours) : indivMinutes(s) / 60;
     if (!(hours >= 0.5 && hours <= 6)) fail("Длительность — от 0,5 до 6 ч");
     const num = (v: any, def: number, min: number, max: number) => v == null || v === "" || isNaN(Number(v)) ? def : Math.max(min, Math.min(max, Math.round(Number(v))));
     const xfer_max = num(p.xfer_max, pol.indiv_xfer_max, 0, 10), xfer_pct = num(p.xfer_pct, pol.indiv_xfer_pct, 0, 100), xfer_days = num(p.xfer_days, pol.indiv_xfer_days, 0, 90);
     const st = localToUtc(p.date, Number(p.start_hour));
-    const en = new Date(st.getTime() + Math.round(hours * 3600_000));
+    const en = new Date(st.getTime() + hoursMs(hours));
     const busy = await busyIn(localToUtc(p.date, 0).toISOString(), localToUtc(addDays(p.date, 1), 0).toISOString());
     if (!lessonFree(s, busy, t.user_id, t.setup_id, st, undefined, lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: en.toISOString() }))) fail("Слот занят");
     const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: en.toISOString(), xfer_max, xfer_pct, xfer_days, teacher_fee: rule(p.fee, 10_000_000, "гонорар преподавателя") }).select("*").single();

@@ -108,7 +108,7 @@ async function aTeam(box, sid) {
 }
 const rolesChips = (u) => (u.roles || []).map((r) => `<span class="chip ${r === "owner" ? "acc" : ""}">${ROLE_NAME[r] || r}</span>`).join(" ");
 // Базовые условия преподавателей (из Настроек) — подставляются, пока у преподавателя не задано своё
-const baseTerms = (cfg) => ({ sub: cfg.prices.subscription, studio: cfg.prices.lesson_studio ?? 20000, pct: (cfg.payroll || {}).teacher_pct ?? 50, fee: (cfg.payroll || {}).private_fee ?? 20000 });
+const baseTerms = (cfg) => ({ sub: cfg.prices.subscription, studio: cfg.prices.rental_2h ?? 20000, pct: (cfg.payroll || {}).teacher_pct ?? 50, fee: (cfg.payroll || {}).private_fee ?? 20000 });
 const termsLine = (x, base) => [x.display_name && "имя: " + esc(x.display_name), x.phone && esc(x.phone), x.instagram && esc(x.instagram), `абонемент ${money(x.sub_price ?? base.sub)}`, `${x.pay_pct ?? base.pct}%`, `частный: гонорар ${money(x.private_fee ?? base.fee)}`].filter(Boolean).join(" · ");
 async function teamTeachers(box) {
   const [list, setups, reqs, cat, cfg] = await Promise.all([api("teachers_admin_list"), api("setups_list"), api("teacher_requests_list"), api("indiv_catalog", { all: true }).catch(() => ({ topics: [] })), api("settings_get")]);

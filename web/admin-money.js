@@ -168,8 +168,8 @@ async function aReport(box, sid) {
 
 // ---------- НАСТРОЙКИ ----------
 const PRICE_FIELDS = [["lesson", "Урок (база для пробного и доплат за перенос)"], ["subscription", "Абонемент 8 уроков (базовая цена)"], ["trial_pct", "Пробный, % от урока"], ["transfer_fee_pct", "Доплата за 2-й перенос, %"], ["rental_hour", "Аренда студии, 1 час"],
-  ["rental_2h", "Аренда студии, 2 часа"], ["rate_3_5", "Аренда 3–5 ч: цена за час (на все часы)"], ["rate_6_9", "Аренда 6–9 ч: цена за час (на все часы)"], ["rate_10_12", "Аренда 10–12 ч: цена за час (на все часы)"], ["lesson_studio", "Студия на частный урок (90 мин, бронь 120), ₸"]];
-const PRICE_DEF = { rental_2h: 20000, rate_3_5: 9000, rate_6_9: 8000, rate_10_12: 7500, lesson_studio: 20000 };
+  ["rental_2h", "Аренда студии, 2 часа"], ["rate_3_5", "Аренда 3–5 ч: цена за час (на все часы)"], ["rate_6_9", "Аренда 6–9 ч: цена за час (на все часы)"], ["rate_10_12", "Аренда 10–12 ч: цена за час (на все часы)"]];
+const PRICE_DEF = { rental_2h: 20000, rate_3_5: 9000, rate_6_9: 8000, rate_10_12: 7500 };
 async function aSettings(box) {
   const st = await api("settings_get"), F = isOwner();
   box.innerHTML = `<div class="card" id="pr"><h3>Цены, ₸</h3>${PRICE_FIELDS.map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.prices[k] ?? PRICE_DEF[k] ?? 0}">`).join("")}
@@ -177,7 +177,7 @@ async function aSettings(box) {
       <button class="btn primary" data-save="prices">Сохранить цены</button></div>`
     + (!F ? `<p class="small muted">Остальные настройки школы меняет фаундер.</p>` : `
     <div class="card" id="sc"><h3>Расписание</h3>
-      ${[["open_hour", "Открытие, час"], ["close_hour", "Закрытие, час"], ["min_rental_hours", "Мин. аренда, ч"], ["rental_buffer_minutes", "Запас после аренды, мин"], ["hold_minutes", "Бронь до чека, мин"], ["transfer_notice_hours", "Перенос не позже чем за, ч"], ["subscription_days", "Срок абонемента, дней"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.schedule[k]}">`).join("")}
+      ${[["open_hour", "Открытие, час"], ["close_hour", "Закрытие, час"], ["min_rental_hours", "Мин. аренда, ч"], ["rental_buffer_minutes", "Запас после аренды, мин"], ["hold_minutes", "Бронь до чека, мин"], ["transfer_notice_hours", "Перенос не позже чем за, ч"], ["subscription_days", "Срок абонемента, дней"], ["indiv_minutes", "Частный урок, мин (студия на 2 ч: урок + 10 мин уборки)"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${st.schedule[k] ?? (k === "indiv_minutes" ? 110 : "")}">`).join("")}
       <button class="btn primary" data-save="schedule">Сохранить расписание</button></div>
     <div class="card" id="pol"><h3>Отмены и переносы</h3>
       <p class="small muted">Отмена индива и аренды: штраф зависит от того, за сколько часов до начала. Границы — по убыванию.</p>

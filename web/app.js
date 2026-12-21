@@ -418,7 +418,7 @@ function productsSheet(title, items) {
 }
 
 // ================= РЕЗИДЕНТ: КУРС / ИНДИВЫ =================
-const hrsTxt = (h) => `${String(Math.round(h * 100) / 100).replace(".", ",")} ч`;
+const hrsTxt = (h) => { const m = Math.round(h * 60); return m % 60 === 0 ? `${m / 60} ч` : m === 90 ? "1,5 ч" : m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч ${m % 60} мин`; };
 const lessonHours = (l) => (new Date(l.ends_at) - new Date(l.starts_at)) / 3600e3;
 const bufMs = () => ((S.settings.schedule.rental_buffer_minutes ?? 10) * 60e3);
 const rentalHours = (r) => Math.round((new Date(r.ends_at) - new Date(r.starts_at) + bufMs()) / 3600e3);

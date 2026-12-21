@@ -63,7 +63,8 @@ async function offerBuilder(pre = {}) {
   let student = pre.student || (d && d.student_username ? { id: null, username: d.student_username } : null);
   let hour = P.start_hour ?? null, rentHours = [];
   const kind0 = pre.kind || (d && d.kind) || "subscription";
-  const hrOpt = [1, 1.5, 2, 3].map((h) => `<option value="${h}" ${Number(P.hours ?? S.settings.schedule.lesson_minutes / 60) === h ? "selected" : ""}>${hrsTxt(h)}</option>`).join("");
+  const indH = (S.settings.schedule.indiv_minutes ?? 110) / 60;
+  const hrOpt = [1, 1.5, indH, 3].map((h) => `<option value="${h}" ${Math.abs(Number(P.hours ?? indH) - h) < 0.001 ? "selected" : ""}>${hrsTxt(h)}</option>`).join("");
   const pol = S.settings.policy || {};
   const hasRule = ["fee", "studio", "teacher_pct", "rental_price", "price"].some((k) => P[k] != null);
   sheet(`<h2>${d ? "Изменить предложение" : "Новая запись"}</h2>
@@ -125,7 +126,7 @@ async function offerBuilder(pre = {}) {
     const setGo = (on) => { q(el, "#go").disabled = !on; q(el, "#enr").disabled = !on; };
     // серым показываем, сколько получится без правила (по условиям преподавателя и прайсу)
     const ruleHints = () => {
-      const tt = teachers.find((x) => x.user_id === val(el, "#t")) || {}, studio = S.settings.prices.lesson_studio ?? 20000, fee = tt.private_fee ?? base.fee, n = Number(val(el, "#n")) || 0;
+      const tt = teachers.find((x) => x.user_id === val(el, "#t")) || {}, studio = rentSum(2), fee = tt.private_fee ?? base.fee, n = Number(val(el, "#n")) || 0;
       q(el, "#ruStudio").placeholder = studio; q(el, "#ruFee").placeholder = fee;
       q(el, "#ruRent").placeholder = rentSum(n); q(el, "#ruPrice").placeholder = tt.sub_price ?? base.sub; q(el, "#ruPct").placeholder = tt.pay_pct ?? base.pct;
       const sum = (Number(val(el, "#ruStudio")) || (val(el, "#ruStudio") === "0" ? 0 : studio)) + (Number(val(el, "#ruFee")) || (val(el, "#ruFee") === "0" ? 0 : fee));

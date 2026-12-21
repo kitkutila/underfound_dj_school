@@ -10,8 +10,12 @@ export const subPrice = (s: any, t?: any) => { const v = num(t?.sub_price); retu
 export const teacherPct = (s: any, t?: any) => num(t?.pay_pct) ?? payrollBase(s).teacher_pct;
 /** Гонорар преподавателя за один частный урок */
 export const privateFee = (s: any, t?: any) => num(t?.private_fee) ?? payrollBase(s).private_fee;
-/** Студия на частный урок (90 минут, бронь 120) */
-export const lessonStudio = (s: any) => Number(s?.prices?.lesson_studio ?? 20000);
+/** Длительность частного урока, мин: студия берётся на 2 часа = 110 мин урока + 10 мин на уборку (курсовые уроки — отдельно, schedule.lesson_minutes) */
+export const indivMinutes = (s: any) => Number(s?.schedule?.indiv_minutes ?? 110) || 110;
+/** Миллисекунды из часов с округлением до минуты (110 мин = 1,8333… ч не должно давать дрейф) */
+export const hoursMs = (h: number | string) => Math.round(Number(h) * 60) * 60_000;
+/** Студия на частный урок = аренда на 2 часа (по прайсу аренды) */
+export const lessonStudio = (s: any) => rentalPrice(s, 2);
 /** Цена частного урока = гонорар преподавателя + студия */
 export const privatePrice = (s: any, t?: any) => privateFee(s, t) + lessonStudio(s);
 

@@ -1,12 +1,13 @@
 // Предложения («офферы») от менеджера: админ собирает смету → ссылка/сообщение → резидент принимает и платит.
 // Время держится на срок ожидания (по умолчанию 2 ч), за 15 мин напоминаем и один раз можно продлить ещё на 2 ч.
 import { db, esc, fail, fmtDateTime, local, localToUtc, notifyUser, weekdayOf } from "./core.ts";
-import { lessonStudio, privateFee, privatePrice, rentalPrice, rentRate, ruleNum, subPrice } from "./pricing.ts";
+import { hoursMs, indivMinutes, lessonStudio, privateFee, privatePrice, rentalPrice, rentRate, ruleNum, subPrice } from "./pricing.ts";
 
 const HOUR = 3600_000, NIL = "00000000-0000-0000-0000-000000000000";
 const KINDS = ["trial", "subscription", "indiv", "rental"];
 export const proposalCfg = (s: any) => ({ hold_minutes: 120, extend_minutes: 120, remind_before_minutes: 15, ...(s?.proposal ?? {}) });
 const rule = (v: unknown, what: string, max = 10_000_000): number | null => { try { return ruleNum(v, max, what); } catch (e) { return fail((e as Error).message); } };
+const durTxt = (m: number) => m % 60 === 0 ? `${m / 60} ч` : m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч ${m % 60} мин`;
 const money = (n: number) => Number(n).toLocaleString("ru-RU") + " ₸";
 const uname = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "Резидент");
 const overlap = (a1: number, a2: number, b1: number, b2: number) => a1 < b2 && b1 < a2;
@@ -82,16 +83,16 @@ export function makeProposals(H: any) {
         lines.push({ t: `Пробный урок, ${sc.lesson_minutes} мин (${s.prices.trial_pct}% цены урока)`, a: price(s, "trial") });
         params = { teacher_id, date: pr.date, start_hour: h };
       } else {
-        const date = String(pr.date), hrs = pr.hours != null && pr.hours !== "" ? Number(pr.hours) : sc.lesson_minutes / 60;
+        const date = String(pr.date), hrs = pr.hours != null && pr.hours !== "" ? Number(pr.hours) : indivMinutes(s) / 60;
         if (!sc.rental_days.includes(weekdayOf(date))) fail("Индив можно поставить только в Пт–Вс");
         if (!(hrs >= 0.5 && hrs <= 6)) fail("Длительность — от 0,5 до 6 ч");
         const pol = policyOf(s), num = (v: any, d: number, mn: number, mx: number) => v == null || v === "" || isNaN(Number(v)) ? d : Math.max(mn, Math.min(mx, Math.round(Number(v))));
         const st = localToUtc(date, h);
-        slots.push({ starts_at: st.toISOString(), ends_at: new Date(+st + Math.round(hrs * HOUR)).toISOString() });
+        slots.push({ starts_at: st.toISOString(), ends_at: new Date(+st + hoursMs(hrs)).toISOString() });
         // разовое правило: аренда студии + гонорар преподавателя = стоимость урока (ученику показывается только итог)
         const fee = rule(pr.fee, "гонорар преподавателя"), studio = rule(pr.studio, "аренда студии");
         const ruled = fee !== null || studio !== null;
-        lines.push({ t: `Индивидуальный урок, ${String(hrs).replace(".", ",")} ч`, a: ruled ? (studio ?? lessonStudio(s)) + (fee ?? privateFee(s, t)) : privatePrice(s, t) });
+        lines.push({ t: `Индивидуальный урок, ${durTxt(Math.round(hrs * 60))}`, a: ruled ? (studio ?? lessonStudio(s)) + (fee ?? privateFee(s, t)) : privatePrice(s, t) });
         params = { ...(ruled ? { fee: fee ?? privateFee(s, t), studio: studio ?? lessonStudio(s) } : {}), teacher_id, date, start_hour: h, hours: hrs, xfer_max: num(pr.xfer_max, pol.indiv_xfer_max, 0, 10), xfer_pct: num(pr.xfer_pct, pol.indiv_xfer_pct, 0, 100), xfer_days: num(pr.xfer_days, pol.indiv_xfer_days, 0, 90) };
       }
     }

@@ -183,7 +183,7 @@ async function aSettings(box) {
       <p class="small muted">Отмена индива и аренды: штраф зависит от того, за сколько часов до начала. Границы — по убыванию.</p>
       ${[["cancel_h1", "Бесплатно, если до начала не меньше, ч"], ["cancel_p2", "Штраф, если меньше первой границы, %"], ["cancel_h2", "Вторая граница, ч"], ["cancel_p3", "Штраф, если меньше второй границы, %"], ["cancel_h3", "Третья граница, ч"], ["cancel_p4", "Штраф, если меньше третьей границы, %"],
         ["indiv_xfer_max", "Индивы: переносов по умолчанию"], ["indiv_xfer_pct", "Индивы: штраф за перенос, %"], ["indiv_xfer_days", "Индивы: макс. срок переноса, дн."],
-        ["rental_xfer_max", "Аренда: переносов (без штрафа)"], ["rental_xfer_days", "Аренда: макс. срок переноса, дн."], ["problem_minutes_before", "Кнопка «Проблема» за … мин до начала аренды"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(S.settings.policy || {})[k] ?? ""}">`).join("")}
+        ["rental_xfer_max", "Аренда: переносов (без штрафа)"], ["rental_xfer_days", "Аренда: макс. срок переноса, дн."], ["problem_minutes_before", "Кнопка «Проблема» за … мин до начала аренды"], ["min_age", "Обучение с … лет (0 — не показывать); возраст проверяет менеджер"]].map(([k, l]) => `<label>${l}</label><input type="number" data-k="${k}" value="${(S.settings.policy || {})[k] ?? ""}">`).join("")}
       <button class="btn primary" data-save="policy">Сохранить правила</button></div>
     <div class="card" id="sch"><h3>О школе</h3>
       <label>Название</label><input data-k="name" value="${esc(st.school.name)}"><label>Описание (на главной не показывается)</label><textarea data-k="about">${esc(st.school.about)}</textarea>

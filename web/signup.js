@@ -77,6 +77,7 @@ function rulesSheet(offer, trial, amount, h2, onConfirm, onBack) {
     <div class="card"><b>${trial ? "Пробный урок" : "Абонемент"}</b><div class="small">${trial ? `${esc(wdName(offer.first))}, ${fmtD(offer.first)}` : `${DAYS_FULL[offer.day_pair]}`} · ${hhmm(offer.hour)}–${hhmm(offer.hour + h2)}<br>${esc(offer.teacher)}${trial ? "" : ` · ${offer.lessons} занятий · ${fmtD(offer.first)} – ${fmtD(offer.last)}`}</div><div style="margin-top:6px"><b>${money(amount)}</b></div></div>
     <p class="small"><b>Коротко о главном</b></p>
     <ul class="small" style="margin:0 0 10px 18px;padding:0">
+      ${(pol.min_age ?? 18) > 0 ? `<li>Обучение — с ${pol.min_age ?? 18} лет. Возраст проверяет менеджер до первого урока или на нём — возьмите с собой документ.</li>` : ""}
       <li>Занятия идут в закреплённое за вами время, в одни и те же дни и час.</li>
       <li>Время закрепляется на срок оплаты. Оплата переводом, загрузите чек — администратор подтвердит запись.</li>
       ${trial ? "" : `<li>Перенос урока — не позже чем за ${notice ?? 24} ч. Первый перенос бесплатный, второй — доплата ${money(fee)}, дальше урок сгорает.</li>`}
@@ -84,7 +85,7 @@ function rulesSheet(offer, trial, amount, h2, onConfirm, onBack) {
     </ul>
     <p class="small"><b>Публичная оферта</b> (версия ${s.offer.version})</p>
     <div class="card pre small" style="max-height:34vh;overflow:auto">${esc(s.offer.text)}</div>
-    <label class="check"><input type="checkbox" id="ok"> Я ознакомился(ась) с правилами школы и условиями оферты и принимаю их</label>
+    <label class="check"><input type="checkbox" id="ok"> Я ознакомился(ась) с правилами школы и условиями оферты и принимаю их${(pol.min_age ?? 18) > 0 ? `; мне исполнилось ${pol.min_age ?? 18} лет` : ""}</label>
     <button class="btn primary" id="yes" disabled>Подтверждаю и записываюсь · ${money(amount)}</button>
     <button class="btn ghost" id="back">Назад</button>`, (el) => {
     const ok = q(el, "#ok"), yes = q(el, "#yes");

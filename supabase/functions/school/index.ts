@@ -69,7 +69,7 @@ function lessonBlockMs(s: any, l: any): number {
   return Math.max(slot, dur + pad);
 }
 // Правила отмен и переносов (настраивает фаундер): шкала штрафов и условия переносов
-const POLICY_DEFAULT = { cancel_h1: 72, cancel_h2: 24, cancel_h3: 3, cancel_p2: 30, cancel_p3: 50, cancel_p4: 100, indiv_xfer_max: 1, indiv_xfer_pct: 0, indiv_xfer_days: 14, rental_xfer_max: 1, rental_xfer_days: 14, problem_minutes_before: 5 };
+const POLICY_DEFAULT = { cancel_h1: 72, cancel_h2: 24, cancel_h3: 3, cancel_p2: 30, cancel_p3: 50, cancel_p4: 100, indiv_xfer_max: 1, indiv_xfer_pct: 0, indiv_xfer_days: 14, rental_xfer_max: 1, rental_xfer_days: 14, problem_minutes_before: 5, min_age: 18 };
 const policyOf = (s: any) => ({ ...POLICY_DEFAULT, ...(s?.policy ?? {}) });
 /** Штраф за отмену в процентах: 72+ ч — 0, 24–72 — 30, 3–24 — 50, меньше 3 — 100 */
 function cancelPct(hoursLeft: number, pol: any): number {

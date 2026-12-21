@@ -117,7 +117,10 @@ const AUDIT: Record<string, Rule> = {
   debt_add: { cat: "money", label: "Платёж записан в долг" },
   debt_settle: { cat: "money", label: "Долг погашен" },
   debt_charge_admin: { cat: "money", label: "Долг удержан из зарплаты администратора" },
-  debts_deduct: { cat: "money", label: ({ r }) => `Зарплата админа выплачена, списано долгов: ${r?.deducted ?? ""}`.trim() },
+  admin_pay_terms_set: { cat: "money", label: "Изменён оклад администратора" },
+  admin_bonus_add: { cat: "money", label: "Бонус администратору" },
+  admin_bonus_delete: { cat: "money", label: "Бонус администратора удалён" },
+  admin_pay_do: { cat: "money", label: ({ r }) => `Зарплата админа выплачена${r?.deducted ? `, списано долгов ${r.deducted}` : ""}` },
   merch_inventory_save: { cat: "shop", label: ({ r }) => `Инвентаризация мерча${r?.shortage_units ? `: недостача ${r.shortage_units} шт.` : ""}` },
   // Приглашения
   invite_create: { cat: "staff", label: ({ p }) => `Создано приглашение: ${p.role === "teacher" ? "преподаватель" : "администратор"}` },

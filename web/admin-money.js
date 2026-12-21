@@ -14,6 +14,7 @@ function bindMonthBar(box, key) {
 // ---------- ЗАТРАТЫ ----------
 async function aCosts(box, sid) {
   if (sid === "payroll") return costsPayroll(box);
+  if (sid === "admpay") return costsAdminPay(box);
   if (sid === "adv") return costsAdvances(box);
   if (sid === "rent") return costsRent(box);
   return costsExpenses(box, sid);
@@ -53,11 +54,11 @@ async function costsPayroll(box) {
   });
 }
 
-// авансы преподавателям: вводит администратор или фаундер
+// авансы сотрудникам (преподавателям, админам, фаундерам): вводит администратор или фаундер
 async function costsAdvances(box) {
   const d = await api("advance_list", {});
   const open = d.teachers.filter((t) => t.left > 0);
-  box.innerHTML = `<p class="small muted">Если преподаватель просит оплатить заранее — запишите аванс. Он сам вычтется из ближайшей выплаты за уроки.</p>
+  box.innerHTML = `<p class="small muted">Если сотрудник (преподаватель, админ или фаундер) просит деньги заранее, запишите аванс. Он сам вычтется из ближайшей выплаты зарплаты. У фаундера выплаты нет, его аванс просто остаётся в учёте.</p>
     <button class="btn primary" id="add">+ Записать аванс</button>
     ${open.length ? `<div class="card"><b>Ещё не вычтено</b>${open.map((t) => `<div class="list-item row between"><span>${esc(t.name)}</span><b>${money(t.left)}</b></div>`).join("")}</div>` : ""}
     <h3 style="margin-top:14px">История</h3>
@@ -65,13 +66,13 @@ async function costsAdvances(box) {
       <p class="small muted">${fdate(String(x.created_at).slice(0, 10))}${x.author ? " · внёс: " + esc(x.author) : ""}${x.comment ? " · " + esc(x.comment) : ""}</p>
       <p class="small">${x.left_amount === 0 ? `<span class="chip ok">Вычтен из выплаты</span>` : x.left_amount === x.amount ? `<span class="chip">Ждёт вычета</span>` : `<span class="chip">Вычтено частично, осталось ${money(x.left_amount)}</span>`}</p>
       ${isOwner() && x.left_amount === x.amount ? `<button class="btn sm danger" data-del="${x.id}">Удалить</button>` : ""}</div>`).join("") || empty("Авансов пока нет.")}`;
-  q(box, "#add").onclick = () => sheet(`<h2>Аванс преподавателю</h2>
+  q(box, "#add").onclick = () => sheet(`<h2>Аванс сотруднику</h2>
     <label>Кому</label><select id="tt">${d.teachers.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>
     <label>Сумма, ₸</label><input id="am" type="number" min="1">
     <label>Комментарий</label><input id="cm" placeholder="Например: просил к 10-му числу">
     <button class="btn primary" id="go">Записать</button>`, (el) => {
     q(el, "#go").onclick = async () => {
-      await run(() => api("advance_add", { teacher_id: val(el, "#tt"), amount: val(el, "#am"), comment: val(el, "#cm") }), "Аванс записан");
+      await run(() => api("advance_add", { user_id: val(el, "#tt"), amount: val(el, "#am"), comment: val(el, "#cm") }), "Аванс записан");
       closeSheet(); renderAdmin();
     };
   });
@@ -334,7 +335,7 @@ async function aDebts(box) {
   const KIND = { rental: "Аренда", weekend_lesson: "Индив" }, ST = { open: ["не возвращён", "warn"], paid: ["погашен", "ok"], charged: ["к удержанию из зарплаты админа", "bad"], deducted: ["списан из зарплаты админа", "bad"] };
   box.innerHTML = `<div class="seg sub" id="ds">${[["open", "Открытые"], ["", "Все"]].map(([k, n]) => `<button data-s="${k}" class="${(st.status || "") === k ? "on" : ""}">${n}</button>`).join("")}</div>
     <div class="card"><div class="row between"><b>Открытые долги</b><b>${money(d.open_total)}</b></div>
-    ${isOwner() && d.by_admin.length ? d.by_admin.map((a) => `<p class="small muted" style="margin:2px 0">${esc(a.name)}: открыто ${money(a.open)}${a.charged ? `, <b>к удержанию из зп ${money(a.charged)}</b>` : ""}${a.deducted ? `, списано ${money(a.deducted)}` : ""}</p>${a.charged ? `<button class="btn sm" data-dd="${a.id}" data-n="${esc(a.name)}" data-sum="${a.charged}">Выплатить зп: списать долги</button>` : ""}`).join("") : ""}</div>
+    ${isOwner() && d.by_admin.length ? d.by_admin.map((a) => `<p class="small muted" style="margin:2px 0">${esc(a.name)}: открыто ${money(a.open)}${a.charged ? `, <b>к удержанию из зп ${money(a.charged)}</b>` : ""}${a.deducted ? `, списано ${money(a.deducted)}` : ""}</p>`).join("") : ""}</div>
     ${d.rows.map((x) => `<div class="card"><div class="row between"><b>${esc(x.debtor)}</b><b>${money(x.amount)}</b></div>
       <p class="small muted">${esc(KIND[x.purpose] || "Платёж")} · записал(а): ${esc(x.added_by_name)} · ${fdt(x.created_at)}</p>
       <p class="small">${esc(x.comment || "")}</p>
@@ -342,14 +343,46 @@ async function aDebts(box) {
       ${x.status === "open" ? `<div class="row wrap"><button class="btn sm primary" data-ds="${x.id}">Долг погашен</button>${isOwner() ? `<button class="btn sm danger" data-dc="${x.id}">Удержать из зарплаты админа</button>` : ""}</div>` : ""}</div>`).join("") || empty("Долгов нет.")}`;
   box.querySelectorAll("[data-s]").forEach((b) => b.onclick = () => { st.status = b.dataset.s; aDebts(box); });
   box.querySelectorAll("[data-ds]").forEach((b) => b.onclick = async () => { await run(() => api("debt_settle", { id: b.dataset.ds }), "Долг закрыт"); aDebts(box); });
-  box.querySelectorAll("[data-dd]").forEach((b) => b.onclick = () => sheet(`<h2>Выплата зарплаты: ${esc(b.dataset.n)}</h2><p class="small muted">К удержанию ${money(Number(b.dataset.sum))}. Долги спишутся, админ получит уведомление. Саму выплату вы делаете вручную.</p>
-    <label>Сумма зарплаты до вычета (необязательно)</label><input id="g" inputmode="numeric"><button class="btn primary" id="go">Выплачено, списать</button><button class="btn ghost" id="no">Отмена</button>`, (el) => {
-    q(el, "#no").onclick = closeSheet;
-    q(el, "#go").onclick = async () => { await run(() => api("debts_deduct", { admin_id: b.dataset.dd, gross: val(el, "#g") }), "Долги списаны"); closeSheet(); aDebts(box); };
-  }));
   box.querySelectorAll("[data-dc]").forEach((b) => b.onclick = () => sheet(`<h2>Удержать из зарплаты админа?</h2><p class="small muted">Долг считается полученным. Администратор получит уведомление, сумму удержите при расчёте его зарплаты.</p>
     <label>Комментарий</label><input id="n"><button class="btn danger" id="go">Удержать</button><button class="btn ghost" id="no">Отмена</button>`, (el) => {
     q(el, "#no").onclick = closeSheet;
     q(el, "#go").onclick = async () => { await run(() => api("debt_charge_admin", { id: b.dataset.dc, note: val(el, "#n") }), "Записано"); closeSheet(); aDebts(box); };
   }));
+}
+
+// зарплаты админов: оклад + бонусы (вручную) − аванс − долги
+async function costsAdminPay(box) {
+  const ym = (S.sub.cm ||= localDate().slice(0, 7));
+  const d = await api("admin_pay_overview", { month: ym });
+  box.innerHTML = monthBar("cm") + `<div class="stat" style="margin-top:10px"><span class="muted small">Начислено админам за месяц (оклады и бонусы, ещё не выплаченные)</span><b>${money(d.total)}</b></div>
+    <p class="small muted">Оклад фиксированный, бонусы вы добавляете вручную. При выплате вычитаются авансы и долги, которые админ записал и ученик не вернул. Приложение только фиксирует выплату, деньги переводите сами. Отменить отметку нельзя.</p>
+    ${d.admins.map((a) => `<div class="card"><div class="row between"><b>${esc(a.name)}</b><b>${money(a.paid ? a.paid.paid : a.net)}</b></div>
+      <p class="small">Оклад: <b>${money(a.salary)}</b> <button class="btn sm ghost" data-sal="${a.user_id}" data-v="${a.salary}">Изменить</button></p>
+      ${a.bonuses.map((b) => `<div class="list-item row between"><span>Бонус: ${esc(b.comment || "")}</span><span><b>+${money(b.amount)}</b> ${a.paid ? "" : `<button class="btn sm ghost" data-bd="${b.id}">×</button>`}</span></div>`).join("")}
+      ${a.paid ? `<p class="small"><span class="chip ok">Выплачено ${money(a.paid.paid)}</span> <span class="muted">${fdate(String(a.paid.paid_at).slice(0, 10))}${a.paid.bonus ? ` · бонусы +${money(a.paid.bonus)}` : ""}${a.paid.advances ? ` · аванс −${money(a.paid.advances)}` : ""}${a.paid.debts ? ` · долги −${money(a.paid.debts)}` : ""}</span></p>` : `
+      ${a.adv ? `<p class="small">Аванс к вычету: <b>−${money(a.adv)}</b></p>` : ""}
+      ${a.debts ? `<p class="small">Долги к удержанию: <b>−${money(a.debts)}</b>${a.debts_all > a.debts ? ` (ещё ${money(a.debts_all - a.debts)} не поместились в этот месяц)` : ""}</p>` : ""}
+      ${a.reimb ? `<p class="small">Траты из личных: <b>+${money(a.reimb)}</b></p>` : ""}
+      <div class="row wrap"><button class="btn sm" data-ba="${a.user_id}">+ Бонус</button>${a.ended ? (a.net > 0 || a.salary > 0 ? `<button class="btn sm primary" data-pd="${a.user_id}">Выплатить ${money(a.net)}</button>` : "") : `<span class="small muted">Выплата после конца месяца</span>`}</div>`}</div>`).join("") || empty("Администраторов пока нет.")}`;
+  bindMonthBar(box, "cm");
+  box.querySelectorAll("[data-sal]").forEach((b) => b.onclick = () => sheet(`<h2>Оклад в месяц</h2><label>Сумма, ₸</label><input id="v" type="number" min="0" value="${b.dataset.v}"><button class="btn primary" id="go">Сохранить</button>`, (el) => {
+    q(el, "#go").onclick = async () => { await run(() => api("admin_pay_terms_set", { user_id: b.dataset.sal, salary: val(el, "#v") }), "Оклад сохранён"); closeSheet(); renderAdmin(); };
+  }));
+  box.querySelectorAll("[data-ba]").forEach((b) => b.onclick = () => sheet(`<h2>Бонус за ${monthName(ym)}</h2><label>Сумма, ₸</label><input id="v" type="number" min="1"><label>За что</label><input id="c"><button class="btn primary" id="go">Добавить</button>`, (el) => {
+    q(el, "#go").onclick = async () => { await run(() => api("admin_bonus_add", { user_id: b.dataset.ba, month: ym, amount: val(el, "#v"), comment: val(el, "#c") }), "Бонус добавлен"); closeSheet(); renderAdmin(); };
+  }));
+  box.querySelectorAll("[data-bd]").forEach((b) => b.onclick = async () => { await run(() => api("admin_bonus_delete", { id: b.dataset.bd }), "Удалено"); renderAdmin(); });
+  box.querySelectorAll("[data-pd]").forEach((b) => b.onclick = () => {
+    const a = d.admins.find((x) => x.user_id === b.dataset.pd);
+    sheet(`<h2>Выплата: ${esc(a.name)}</h2><p class="muted small">${monthName(ym)}</p>
+      <div class="list-item row between"><span>Оклад</span><b>${money(a.salary)}</b></div>
+      ${a.bonus ? `<div class="list-item row between"><span>Бонусы</span><b>+${money(a.bonus)}</b></div>` : ""}
+      ${a.adv ? `<div class="list-item row between"><span>Аванс</span><b>−${money(a.adv)}</b></div>` : ""}
+      ${a.debts ? `<div class="list-item row between"><span>Долги</span><b>−${money(a.debts)}</b></div>` : ""}
+      ${a.reimb ? `<div class="list-item row between"><span>Траты из личных</span><b>+${money(a.reimb)}</b></div>` : ""}
+      <div class="stat" style="margin-top:8px"><span class="muted small">К выплате</span><b>${money(a.net)}</b></div>
+      <label>Заметка (необязательно)</label><input id="n"><button class="btn primary" id="go">Выплатил, записать</button>`, (el) => {
+      q(el, "#go").onclick = async () => { await run(() => api("admin_pay_do", { user_id: a.user_id, month: ym, note: val(el, "#n") }), "Выплата записана"); closeSheet(); renderAdmin(); };
+    });
+  });
 }

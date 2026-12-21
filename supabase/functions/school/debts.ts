@@ -64,20 +64,8 @@ export function makeDebts(H: any) {
       if (!d || d.status !== "open") fail("Долг не найден или уже закрыт");
       await db.from("payments").update({ status: "approved", reviewed_by: user.id, reviewed_at: new Date().toISOString() }).eq("id", d!.payment_id).eq("status", "debt");
       await db.from("debts").update({ status: "charged", closed_at: new Date().toISOString(), closed_by: user.id, note: String(p.note ?? "").slice(0, 300) || null }).eq("id", d!.id);
-      if (d!.added_by) await notifyUser(d!.added_by, `📉 Долг ${money(d!.amount)}, который вы записали, не возвращён. Сумма будет удержана при ближайшей выплате вашей зарплаты.`, false);
+      if (d!.added_by) await notifyUser(d!.added_by, `📉 Долг ${money(d!.amount)}, который вы записали, не возвращён. Сумма будет удержана при выплате вашей зарплаты.`, false);
       return { ok: true };
-    },
-    /** Выплата зарплаты админу: все долги «к удержанию» списываются, админ получает сумму за вычетом */
-    async debts_deduct({ user, p }: Ctx) {
-      H.need(user, "owner");
-      const { data: rows } = await db.from("debts").select("id,amount").eq("added_by", p.admin_id).eq("status", "charged");
-      const total = (rows ?? []).reduce((a: number, x: any) => a + x.amount, 0);
-      if (!total) fail("Нет долгов к удержанию");
-      const gross = p.gross == null || p.gross === "" ? null : Math.round(Number(p.gross));
-      if (gross != null && !(gross >= 0)) fail("Укажите сумму зарплаты");
-      await db.from("debts").update({ status: "deducted", deducted_at: new Date().toISOString(), deducted_by: user.id }).in("id", (rows ?? []).map((x: any) => x.id)).eq("status", "charged");
-      await notifyUser(p.admin_id, `💰 Зарплата выплачена${gross != null ? `: ${money(gross)} − долги ${money(total)} = <b>${money(Math.max(0, gross - total))}</b>` : `, из неё удержаны долги: ${money(total)}`}.`, false);
-      return { ok: true, deducted: total, net: gross != null ? gross - total : null };
     },
   } as Record<string, (c: Ctx) => Promise<unknown>>;
 }

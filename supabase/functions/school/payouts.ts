@@ -9,6 +9,8 @@ const need = (u: U, ...r: string[]) => { if (!has(u, ...r)) fail("Нет дос�
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const uname = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "—");
 const money = (n: number) => `${Math.round(n).toLocaleString("ru-RU")} ₸`;
+const ROLE_LBL: Record<string, string> = { owner: "фаундер", admin: "админ", teacher: "преподаватель" };
+const nameWithRole = (u: any) => `${uname(u)} · ${["owner", "admin", "teacher"].filter((r) => (u.roles ?? []).includes(r)).map((r) => ROLE_LBL[r]).join(", ")}`;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const lastDay = (mk: string) => { const [y, m] = mk.split("-").map(Number); return `${mk}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`; };
 
@@ -27,8 +29,9 @@ export const payoutActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     need(user, "admin", "owner");
     const amount = Math.round(Number(p.amount));
     if (!(amount > 0) || amount > 10_000_000) fail("Укажите сумму аванса");
-    const { data: t } = await db.from("teachers").select("user_id,display_name").eq("user_id", p.teacher_id).maybeSingle();
-    if (!t) fail("Выберите преподавателя");
+    const { data: t0 } = await db.from("users").select("id,first_name,last_name,username,roles").eq("id", p.user_id ?? p.teacher_id).maybeSingle();
+    if (!t0 || !(t0.roles ?? []).some((r: string) => ["teacher", "admin", "owner"].includes(r))) fail("Выберите сотрудника");
+    const t = { user_id: t0.id, display_name: uname(t0) };
     const comment = p.comment ? String(p.comment).trim().slice(0, 300) : null;
     const { data: ins } = await db.from("teacher_advances").insert({ teacher_id: t!.user_id, amount, left_amount: amount, comment, created_by: user.id }).select("id").single();
     if (!has(user, "owner")) {
@@ -45,7 +48,8 @@ export const payoutActions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const ids = [...new Set((data ?? []).flatMap((x: any) => [x.teacher_id, x.created_by]).filter(Boolean))] as string[];
     const names = new Map<string, string>();
     if (ids.length) { const { data: us } = await db.from("users").select("id,first_name,last_name,username").in("id", ids); for (const u of us ?? []) names.set(u.id, uname(u)); }
-    const { data: ts } = await db.from("teachers").select("user_id,display_name,active");
+    const { data: staff } = await db.from("users").select("id,first_name,last_name,username,roles").overlaps("roles", ["teacher", "admin", "owner"]);
+    const ts = (staff ?? []).map((u: any) => ({ user_id: u.id, display_name: nameWithRole(u), active: true }));
     const rows = (data ?? []).map((x: any) => ({ ...x, teacher: names.get(x.teacher_id) ?? "—", author: x.created_by ? names.get(x.created_by) ?? null : null }));
     const left = new Map<string, number>();
     for (const x of data ?? []) left.set(x.teacher_id, (left.get(x.teacher_id) ?? 0) + x.left_amount);

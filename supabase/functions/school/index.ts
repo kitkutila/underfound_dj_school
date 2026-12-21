@@ -17,6 +17,7 @@ import { makeProposals } from "./proposals.ts";
 import { LEVELS, makeSelfSub, SETUP_KINDS } from "./selfsub.ts";
 import { makeBooking } from "./booking.ts";
 import { makeNotif } from "./notif.ts";
+import { makeAdminPay } from "./adminpay.ts";
 import { makeDebts } from "./debts.ts";
 import { hoursMs, indivMinutes, lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, teacherPct } from "./pricing.ts";
 import { makeServe } from "./serve.ts";
@@ -1382,7 +1383,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
 Object.assign(actions, finActions, payoutActions, merchActions, peopleActions, profileActions);
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions, refundForPayment };
 const booking = makeBooking(H);
-Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }), booking.actions, makeDebts(H), makeNotif(H));
+Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }), booking.actions, makeDebts(H), makeNotif(H), makeAdminPay(H));
 
 async function maybeFinishSub(subId: string) {
   const { data: ls } = await db.from("lessons").select("status").eq("subscription_id", subId);

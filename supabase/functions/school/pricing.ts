@@ -38,3 +38,36 @@ export function ruleNum(v: unknown, max: number, what: string): number | null {
   if (isNaN(x) || x < 0 || x > max) throw new Error(`Правило: проверьте «${what}»`);
   return Math.round(x);
 }
+
+// ---------- скидки в расчёте выплаты преподавателю (чистые функции, без базы) ----------
+export type SubTerms = { list: number; tdisc: number; by: string | null };
+/**
+ * Абонемент со скидкой: цена одного урока до скидки и скидка за счёт преподавателя на один урок.
+ * Пока оплачена только часть (например, предоплата), доля начисляется в той же пропорции.
+ * Скидка преподавателя без его согласия считается школьной. Без скидки возвращает null: доля считается от оплаты.
+ */
+export function subDiscountTerms(x: any, livePaid: number, hasPays: boolean): SubTerms | null {
+  const disc = Number(x.discount_amount ?? 0);
+  if (x.list_price == null || !(disc > 0)) return null;
+  const total = Math.max(1, Number(x.lessons_total) || 1);
+  const due = Math.max(0, Number(x.list_price) - disc);
+  const frac = hasPays && due > 0 ? Math.min(1, livePaid / due) : 1;
+  const agreed = x.discount_by === "teacher" && x.discount_status === "agreed";
+  return { list: frac * Number(x.list_price) / total, tdisc: agreed ? frac * disc / total : 0, by: x.discount_by === "teacher" && !agreed ? "school" : x.discount_by };
+}
+/**
+ * Выплата преподавателю за один урок.
+ * Школьная скидка и промо не уменьшают долю преподавателя: она считается от полной цены, недостающее школа доплачивает (topup).
+ * Скидка за счёт преподавателя вычитается из его доли только после его согласия.
+ */
+export function lessonPayout(o: { kind: "trial" | "course" | "indiv"; base: number; pct: number; fee: number; terms: SubTerms | null; lesson?: any }) {
+  const l = o.lesson ?? {};
+  const ldiscAgreed = o.kind === "indiv" && l.discount_by === "teacher" && l.discount_status === "agreed";
+  const pct = o.kind === "trial" ? 100 : o.pct;
+  const pay = o.kind === "indiv" ? Math.max(0, o.fee - (ldiscAgreed ? Number(l.discount_amount ?? 0) : 0))
+    : o.terms ? Math.max(0, Math.round(o.terms.list * pct / 100 - o.terms.tdisc))
+    : Math.round(o.base * pct / 100);
+  const disc = o.kind !== "indiv" ? (o.terms ? o.terms.by : null)
+    : Number(l.discount_amount ?? 0) > 0 ? (l.discount_by === "teacher" && !ldiscAgreed ? "school" : l.discount_by) : null;
+  return { pay, disc, topup: Math.max(0, pay - Math.round(o.base)) };
+}

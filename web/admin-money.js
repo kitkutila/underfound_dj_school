@@ -38,7 +38,7 @@ async function costsPayroll(box) {
       ${t.advances_left ? `<p class="small">Невычтенный аванс: <b>${money(t.advances_left)}</b> — вычтется из ближайшей выплаты.</p>` : ""}
       ${t.reimb.sum ? `<p class="small">Заплатил(а) из личных: <b>${money(t.reimb.sum)}</b> — добавится к ближайшей выплате (${t.reimb.items.map((x) => esc(x.title || "расход")).join(", ")}).</p>` : ""}
       <details class="card" data-k="pri-${t.user_id}" ${isOpen("pri-" + t.user_id) ? "open" : ""}><summary>Уроки месяца</summary>
-      ${t.items.map((i) => `<div class="list-item"><div class="row between"><span>${fdt(i.at)} · ${esc(i.student)}</span><b>${money(i.pay)}</b></div><p class="small muted">${PAY_KIND[i.kind] || i.kind}, база ${money(i.base)}</p></div>`).join("") || `<p class="small muted">Проведённых уроков нет.</p>`}</details></details>`).join("") || empty("Преподавателей нет.")}`;
+      ${t.items.map((i) => `<div class="list-item"><div class="row between"><span>${fdt(i.at)} · ${esc(i.student)}</span><b>${money(i.pay)}</b></div><p class="small muted">${PAY_KIND[i.kind] || i.kind}, база ${money(i.base)}${i.disc ? " · " + ({ school: "скидка от школы", teacher: "скидка за счёт преподавателя", promo: "промо-ученик" }[i.disc] || "скидка") : ""}${i.topup ? ` · школа доплачивает ${money(i.topup)}` : ""}</p></div>`).join("") || `<p class="small muted">Проведённых уроков нет.</p>`}</details></details>`).join("") || empty("Преподавателей нет.")}`;
   bindMonthBar(box, "cm"); bindOpen(box);
   const tt = q(box, "#toTeam"); if (tt) tt.onclick = () => adminGo("team", "teachers");
   box.querySelectorAll("[data-pay]").forEach((b) => b.onclick = () => {
@@ -209,7 +209,7 @@ async function aReport(box, sid) {
     const e = d.expense, max = Math.max(...EXPL.map(([k]) => e[k] || 0), 1);
     body = `<div class="stat"><span class="muted small">Расход</span><b>${money(e.total)}</b></div>
       <h3 style="margin-top:16px">На что ушло</h3><div class="card">${EXPL.map(([k, l]) => barRow(l, e[k] || 0, max, e.total > 0 && e[k] ? `<p class="small muted" style="margin:2px 0 0">${Math.round(e[k] / e.total * 100)}% расходов</p>` : "")).join("")}</div>
-      ${d.payroll.length ? `<details class="card" data-k="rp-p" ${isOpen("rp-p") ? "open" : ""}><summary>Зарплаты по преподавателям</summary>${d.payroll.map((t) => `<div class="list-item"><div class="row between"><span>${esc(t.name)} · ${t.pay_pct}% · ${t.lessons} ур.</span><b>${money(t.payout)}</b></div></div>`).join("")}</details>` : ""}
+      ${d.payroll.length ? `<details class="card" data-k="rp-p" ${isOpen("rp-p") ? "open" : ""}><summary>Зарплаты по преподавателям</summary>${d.payroll_topup ? `<p class="small muted">В том числе школа доплатила из своих по скидкам и промо: <b>${money(d.payroll_topup)}</b></p>` : ""}${d.payroll.map((t) => `<div class="list-item"><div class="row between"><span>${esc(t.name)} · ${t.pay_pct}% · ${t.lessons} ур.</span><b>${money(t.payout)}</b></div></div>`).join("")}</details>` : ""}
       ${d.rent.length ? `<details class="card" data-k="rp-r" ${isOpen("rp-r") ? "open" : ""}><summary>Аренда по месяцам</summary>${d.rent.map((r) => `<div class="list-item row between"><span>${ymLabel(r.month)}</span><b>${money(r.amount)}</b></div>`).join("")}</details>` : ""}
       ${monthsTable(d.months, (m) => `<b>${money(m.expense)}</b>`)}`;
   } else {

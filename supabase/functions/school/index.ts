@@ -19,6 +19,7 @@ import { makeBooking } from "./booking.ts";
 import { makeNotif } from "./notif.ts";
 import { makeAdminPay } from "./adminpay.ts";
 import { makeDebts } from "./debts.ts";
+import { askTeacherDiscount, discountOf, makeDiscounts } from "./discounts.ts";
 import { hoursMs, indivMinutes, lessonStudio, privateFee, privatePrice, rentalPrice, ruleNum, subPrice, teacherPct } from "./pricing.ts";
 import { makeServe } from "./serve.ts";
 import { makeAudit } from "./audit.ts";
@@ -782,6 +783,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
         student_id: l.student_id, teacher_id: l.teacher_id, setup_id: l.setup_id, starts_at: st.toISOString(), ends_at: new Date(st.getTime() + dur).toISOString(),
         status: "hold", moved_from: l.id, hold_expires_at: new Date(Date.now() + s.schedule.hold_minutes * 60_000).toISOString(),
         xfer_max: l.xfer_max, xfer_pct: l.xfer_pct, xfer_days: l.xfer_days, xfer_used: l.xfer_used + 1, orig_starts_at: orig, teacher_fee: l.teacher_fee,
+        list_price: l.list_price, discount_by: l.discount_by, discount_amount: l.discount_amount ?? 0, discount_status: l.discount_status, discount_decided_at: l.discount_decided_at,
       }).select("*").single();
       nl = ins.data;
       await db.from("lessons").update({ status: "moved" }).eq("id", l.id);
@@ -1003,8 +1005,12 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const h = Number(p.start_hour);
     const busy = await busyIn(localToUtc(dates[0], 0).toISOString(), localToUtc(addDays(dates[dates.length - 1], 1), 0).toISOString());
     for (const d of dates) if (!lessonFree(s, busy, t.user_id, t.setup_id, localToUtc(d, h))) fail(`Слот ${d} ${h}:00 занят`);
-    const amount = p.amount != null && p.amount !== "" ? Number(p.amount) : kind === "subscription" ? subPrice(s, t) : price(s, kind);
+    // цена (у преподавателя своя, общая или разовое правило) и скидка: кто оплачивает разницу до суммы к оплате
+    const listed = kind === "subscription" ? (rule(p.price, 10_000_000, "стоимость абонемента") ?? subPrice(s, t)) : price(s, kind);
+    const dc = discountOf(listed, p.amount, p.discount_by);
+    const amount = dc.amount;
     const { data: sub, error } = await db.from("subscriptions").insert({
+      list_price: dc.list_price, discount_by: dc.discount_by, discount_amount: dc.discount_amount, discount_status: dc.discount_status,
       student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, kind, day_pair: kind === "trial" ? null : p.day_pair,
       start_hour: h, lessons_total: dates.length, starts_on: dates[0], created_by: user.id, waitlist: kind === "subscription" && !!p.waitlist, teacher_pct: kind === "subscription" ? rule(p.teacher_pct, 100, "процент преподавателя") : null,
     }).select("*").single();
@@ -1021,6 +1027,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     if (p.lead_id) await db.from("leads").update({ status: kind === "trial" ? "scheduled" : "converted" }).eq("id", p.lead_id);
     await notifyUser(p.student_id, `🎧 Вы записаны: <b>${kind === "trial" ? "пробный урок" : "абонемент 8 уроков"}</b>\nПреподаватель: ${esc(t.display_name)}\nПервый урок: ${fmtDateTime(localToUtc(dates[0], h))}${amount > 0 ? `\n\nК оплате: ${amount.toLocaleString("ru-RU")} ₸. Откройте приложение, чтобы загрузить чек.` : ""}`);
     await notifyDj(t.user_id, `👤 Новый резидент${kind === "trial" ? " (пробный)" : ""}. Первый урок: ${fmtDateTime(localToUtc(dates[0], h))}`, { important: true });
+    await askTeacherDiscount("sub", sub);
     return { subscription: sub, payment: pay };
   },
   // Лист ожидания: оплаченный абонемент стартует позже, потому что нужное время занято. Админ переносит запись туда и обратно
@@ -1045,12 +1052,16 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
     const en = new Date(st.getTime() + hoursMs(hours));
     const busy = await busyIn(localToUtc(p.date, 0).toISOString(), localToUtc(addDays(p.date, 1), 0).toISOString());
     if (!lessonFree(s, busy, t.user_id, t.setup_id, st, undefined, lessonBlockMs(s, { starts_at: st.toISOString(), ends_at: en.toISOString() }))) fail("Слот занят");
-    const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: en.toISOString(), xfer_max, xfer_pct, xfer_days, teacher_fee: rule(p.fee, 10_000_000, "гонорар преподавателя") }).select("*").single();
-    const amount = p.amount != null && p.amount !== "" ? Math.max(0, Number(p.amount)) : (p.fee != null && p.fee !== "") || (p.studio != null && p.studio !== "") ? (rule(p.studio, 10_000_000, "аренда студии") ?? lessonStudio(s)) + (rule(p.fee, 10_000_000, "гонорар преподавателя") ?? privateFee(s, t)) : privatePrice(s, t);
+    const listed = (p.fee != null && p.fee !== "") || (p.studio != null && p.studio !== "") ? (rule(p.studio, 10_000_000, "аренда студии") ?? lessonStudio(s)) + (rule(p.fee, 10_000_000, "гонорар преподавателя") ?? privateFee(s, t)) : privatePrice(s, t);
+    const dc = discountOf(listed, p.amount, p.discount_by);
+    const { data: l } = await db.from("lessons").insert({ student_id: p.student_id, teacher_id: t.user_id, setup_id: t.setup_id, starts_at: st.toISOString(), ends_at: en.toISOString(), xfer_max, xfer_pct, xfer_days, teacher_fee: rule(p.fee, 10_000_000, "гонорар преподавателя"),
+      list_price: dc.list_price, discount_by: dc.discount_by, discount_amount: dc.discount_amount, discount_status: dc.discount_status }).select("*").single();
+    const amount = dc.amount;
     const pay = amount > 0 ? await createPayment(p.student_id, "weekend_lesson", amount, l.id) : null;
     const terms = xfer_max > 0 ? `\nПеренос: до ${xfer_max} раз, штраф ${xfer_pct}%, новая дата — не позже чем через ${xfer_days} дн.` : "\nПеренос не предусмотрен.";
     if (p.lead_id) await db.from("leads").update({ status: "converted" }).eq("id", p.lead_id);
     await notifyUser(p.student_id, `🎧 Урок ${fmtDateTime(st)} с ${esc(t.display_name)}.${amount > 0 ? ` К оплате: ${amount.toLocaleString("ru-RU")} ₸` : ""}${terms}`);
+    await askTeacherDiscount("lesson", l);
     return { lesson: l, payment: pay };
   },
   async subscription_cancel({ user, p }) {
@@ -1385,7 +1396,7 @@ const actions: Record<string, (c: Ctx) => Promise<unknown>> = {
 Object.assign(actions, finActions, payoutActions, merchActions, peopleActions, profileActions);
 const H = { need, isStaff, busyIn, lessonFree, lessonBlockMs, startHours, policyOf, price, createPayment, pairDates, rentalBufMs, actions, refundForPayment };
 const booking = makeBooking(H);
-Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }), booking.actions, makeDebts(H), makeNotif(H), makeAdminPay(H));
+Object.assign(actions, makeIndiv(H), makeProposals(H), makeSelfSub(H), makeAudit({ makeTeacher }), booking.actions, makeDebts(H), makeNotif(H), makeAdminPay(H), makeDiscounts(H));
 // условия оплаты преподавателей назначает только фаундер: у остальных правила гонорара и процента отбрасываются
 for (const name of ["proposal_create", "subscription_create", "weekend_lesson_create"]) {
   const fn = (actions as any)[name]; if (!fn) continue;

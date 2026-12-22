@@ -169,6 +169,19 @@ async function handleCallback(cb: any, actions: Record<string, any>, appUrl?: st
     }
     return;
   }
+  if (kind === "dsc") {
+    // согласие преподавателя на скидку за его счёт: dsc:<y|n>.<s|l>.<id>
+    const [yn, k, id] = String(arg ?? "").split(".");
+    try {
+      const s = await getSettings();
+      const params = { kind: k === "l" ? "lesson" : "sub", id, agree: yn === "y" };
+      const res = await actions.discount_decide({ user: u, s, p: params });
+      await auditAfter("discount_decide", u, params, res);
+      await answer(yn === "y" ? "Согласие записано ✅" : "Отказ записан");
+      await tgApi("editMessageText", { chat_id: chatId, message_id: cb.message?.message_id, text: yn === "y" ? "✅ Вы согласились на скидку за свой счёт" : "❌ Вы не согласились на скидку. Её оплачивает школа" });
+    } catch (e) { await answer(String((e as Error)?.message ?? "Не получилось").slice(0, 150)); }
+    return;
+  }
   if ((kind === "pok" || kind === "pok2") && isStaffU(u)) {
     if (kind === "pok") {
       await answer();

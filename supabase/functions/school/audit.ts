@@ -35,16 +35,18 @@ async function proposalCat({ p, r }: Ctx): Promise<string> {
   return kindCat(data?.kind ?? "");
 }
 
+/** Пометка о скидке в журнале: кто её оплачивает и сколько */
+const discNote = (row: any) => row?.discount_amount > 0 ? ` · ${({ school: "скидка от школы", teacher: "скидка от преподавателя", promo: "промо-ученик" } as Record<string, string>)[row.discount_by] ?? "скидка"} ${Number(row.discount_amount).toLocaleString("ru-RU")} ₸` : "";
 const AUDIT: Record<string, Rule> = {
   // Абонементы
-  subscription_create: { cat: "subs", label: ({ p }) => (p.kind === "trial" ? "Записан на пробный урок" : "Создан абонемент") },
+  subscription_create: { cat: "subs", label: ({ p, r }) => (p.kind === "trial" ? "Записан на пробный урок" : "Создан абонемент") + discNote(r?.subscription) },
   sub_self_create: { cat: "subs", label: ({ p, r }) => (r?.subscription?.kind === "trial" || p.kind === "trial" ? "Самозапись: пробный урок" : "Самозапись: абонемент") },
   subscription_waitlist: { cat: "subs", label: "Лист ожидания на абонемент" },
   subscription_cancel: { cat: "subs", label: "Абонемент отменён" },
   transfer_do: { cat: "subs", label: "Урок перенесён" },
   lesson_cancel: { cat: "subs", label: "Урок отменён" },
   // Частные уроки
-  weekend_lesson_create: { cat: "indiv", label: "Записан частный урок" },
+  weekend_lesson_create: { cat: "indiv", label: ({ r }) => "Записан частный урок" + discNote(r?.lesson) },
   indiv_request: { cat: "indiv", label: "Заявка на частный урок" },
   indiv_request_cancel: { cat: "indiv", label: "Заявка на частный урок отменена" },
   indiv_offer_take: { cat: "indiv", label: "Преподаватель взял заявку на частный урок" },
@@ -117,6 +119,7 @@ const AUDIT: Record<string, Rule> = {
   queue_cancel: { cat: "subs", label: "Выход из очереди на время" },
   debt_add: { cat: "money", label: "Платёж записан в долг" },
   debt_cover: { cat: "money", label: "Долг закрыт админом лично" },
+  discount_decide: { cat: "money", label: ({ p }) => (p.agree ? "Преподаватель согласился на скидку за свой счёт" : "Преподаватель отказался от скидки за свой счёт") },
   debt_settle: { cat: "money", label: "Долг погашен" },
   debt_charge_admin: { cat: "pay", label: "Долг удержан из зарплаты администратора" },
   admin_pay_terms_set: { cat: "pay", label: "Изменён оклад администратора" },

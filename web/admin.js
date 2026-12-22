@@ -174,6 +174,12 @@ function bindLeads(box, leads) {
 }
 
 // ---------- карточки Обучения / Индивов / Аренды ----------
+/** Строка о скидке: кто её оплачивает и согласился ли преподаватель */
+function discLine(x) {
+  if (!x || !(x.discount_amount > 0)) return "";
+  const st = x.discount_by === "teacher" ? ({ pending: " · ждёт согласия преподавателя, пока платит школа", agreed: " · преподаватель согласен", declined: " · преподаватель отказался, платит школа" }[x.discount_status] || "") : "";
+  return `<p class="small">${{ school: "Скидка от школы", teacher: "Скидка от преподавателя", promo: "Промо-ученик" }[x.discount_by] || "Скидка"}: −${money(x.discount_amount)}${st}</p>`;
+}
 function subCard(s, stage) {
   const trial = s.kind === "trial";
   return `<div class="card"><div class="row between"><b>${esc(uname(s.student))}</b>${chip(s.status)}</div>
@@ -181,6 +187,7 @@ function subCard(s, stage) {
     <p class="small muted">${ulink(s.student)}${s.student && s.student.phone ? " · " + esc(s.student.phone) : ""}${s.starts_on ? ` · с ${fdate(s.starts_on)}` : ""}</p>
     ${stage === "enrolled" ? `<p class="small muted">Прошло: ${s.used} · осталось: ${s.left} · переносов: ${s.transfers_used}${s.expires_on ? ` · до ${fdate(s.expires_on)}` : ""}</p>` : ""}
     ${s.booking ? `<p class="small">${{ free: "Бесплатная бронь (без предоплаты)", prepay_wait: `Интерес от другого ученика, ответ до ${s.contest_deadline ? fdt(s.contest_deadline) : "—"}`, prepaid: `Предоплата внесена, остаток до ${s.rest_due_at ? fdt(s.rest_due_at) : "—"}`, full: "Оплачено полностью" }[s.booking] || ""}</p>` : ""}
+    ${discLine(s)}
     ${stage === "pay" ? payActions(s.payment) : ""}
     ${stage === "wait" ? `<p class="small muted">Оплачено${s.payment ? " " + money(s.payment.amount) : ""} · ждёт, пока освободится время. Старт ${s.starts_on ? fdate(s.starts_on) : "—"}</p>` : ""}
     ${stage === "closed" ? `<p class="small muted">${s.cancel_reason ? "Причина: " + esc(s.cancel_reason) + " · " : ""}${s.cancelled_at ? fdt(s.cancelled_at) : ""}</p>` : ""}
@@ -191,6 +198,7 @@ function lessonCard(l, stage) {
   return `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}–${ftime(l.ends_at)}</b>${chip(l.status)}</div>
     <p>${esc(uname(l.student))}${ulink(l.student)} → ${esc(l.teacher && l.teacher.display_name)}</p>
     <p class="small muted">${l.setup ? esc(l.setup.name) : ""}${!l.subscription_id && l.xfer_max != null ? ` · перенос: ${l.xfer_used}/${l.xfer_max}, штраф ${l.xfer_pct}%, срок ${l.xfer_days} дн.` : ""}</p>
+    ${l.subscription_id ? "" : discLine(l)}
     ${stage === "pay" || (pay && pay.status !== "approved" && stage === "enrolled") ? payActions(pay) : (pay ? `<p class="small muted">Оплачено ${money(pay.amount)}</p>` : "")}
     ${!l.subscription_id && ["scheduled", "hold"].includes(l.status) ? `<button class="btn sm danger" data-lcx="${l.id}" style="margin-top:8px">Отменить</button>` : ""}</div>`;
 }

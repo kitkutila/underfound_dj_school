@@ -98,7 +98,10 @@ export function makeProposals(H: any) {
     }
     const sum = lines.reduce((a, x) => a + x.a, 0);
     const amount = override != null && override !== "" && !isNaN(Number(override)) ? Math.max(0, Math.round(Number(override))) : sum;
-    if (amount !== sum) lines.push({ t: "Корректировка менеджера", a: amount - sum });
+    // сумма ниже сметы — скидка: за счёт школы, преподавателя (после его согласия) или промо-условия; в аренде преподавателя нет
+    const by = amount < sum ? (kind !== "rental" && ["teacher", "promo"].includes(String(pr.discount_by)) ? String(pr.discount_by) : "school") : null;
+    if (amount !== sum) lines.push({ t: amount > sum ? "Корректировка менеджера" : by === "promo" ? "Промо-условия" : "Скидка", a: amount - sum });
+    if (by) params = { ...params, discount_by: by };
     return { slots, lines, amount, teacher_id, setup_id, params };
   }
 
@@ -210,7 +213,7 @@ export function makeProposals(H: any) {
       const nm = await names(pr);
       let payment = null;
       if (pr.status === "accepted" && pr.result?.payment_id) payment = (await db.from("payments").select("*").eq("id", pr.result.payment_id).maybeSingle()).data;
-      return { id: pr.id, code: pr.code, kind: pr.kind, status: pr.status, amount: pr.amount, lines: pr.lines, note: pr.note, slots: pr.slots, params: (({ fee: _f, studio: _s, teacher_pct: _p, rental_price: _r, ...rest }: any) => rest)(pr.params ?? {}), hold_until: pr.hold_until, extended: pr.extended, teacher: nm.teacher, setup: nm.setup, payment };
+      return { id: pr.id, code: pr.code, kind: pr.kind, status: pr.status, amount: pr.amount, lines: pr.lines, note: pr.note, slots: pr.slots, params: (({ fee: _f, studio: _s, teacher_pct: _p, rental_price: _r, discount_by: _d, ...rest }: any) => rest)(pr.params ?? {}), hold_until: pr.hold_until, extended: pr.extended, teacher: nm.teacher, setup: nm.setup, payment };
     },
     async proposal_extend({ user, s, p }) {
       const c = proposalCfg(s), code = String(p.code ?? "").trim().toUpperCase();
@@ -236,10 +239,10 @@ export function makeProposals(H: any) {
         const P = pr.params ?? {};
         let result: any;
         if (pr.kind === "trial" || pr.kind === "subscription") {
-          const r: any = await actions.subscription_create({ user: adminU, s, p: { student_id: user.id, teacher_id: pr.teacher_id, kind: pr.kind, day_pair: P.day_pair, start_date: P.start_date, date: P.date, start_hour: P.start_hour, amount: pr.amount, teacher_pct: P.teacher_pct } });
+          const r: any = await actions.subscription_create({ user: adminU, s, p: { student_id: user.id, teacher_id: pr.teacher_id, kind: pr.kind, day_pair: P.day_pair, start_date: P.start_date, date: P.date, start_hour: P.start_hour, amount: pr.amount, teacher_pct: P.teacher_pct, price: P.price, discount_by: P.discount_by } });
           result = { payment_id: r.payment?.id ?? null, ref: r.subscription?.id };
         } else if (pr.kind === "indiv") {
-          const r: any = await actions.weekend_lesson_create({ user: adminU, s, p: { student_id: user.id, teacher_id: pr.teacher_id, date: P.date, start_hour: P.start_hour, hours: P.hours, amount: pr.amount, fee: P.fee, xfer_max: P.xfer_max, xfer_pct: P.xfer_pct, xfer_days: P.xfer_days } });
+          const r: any = await actions.weekend_lesson_create({ user: adminU, s, p: { student_id: user.id, teacher_id: pr.teacher_id, date: P.date, start_hour: P.start_hour, hours: P.hours, amount: pr.amount, fee: P.fee, studio: P.studio, discount_by: P.discount_by, xfer_max: P.xfer_max, xfer_pct: P.xfer_pct, xfer_days: P.xfer_days } });
           result = { payment_id: r.payment?.id ?? null, ref: r.lesson?.id };
         } else {
           const r: any = await actions.rental_create({ user, s, p: { date: P.date, start_hour: P.start_hour, hours: P.hours, setup_id: P.setup_id, extras: P.extras } });

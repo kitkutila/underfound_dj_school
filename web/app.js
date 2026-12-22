@@ -909,6 +909,7 @@ function equipmentSheet() {
 async function renderTeacher() {
   loading();
   const [d, offers, cat, pend, prefs] = await Promise.all([api("teacher_home"), api("indiv_offers_my").catch(() => []), api("indiv_catalog").catch(() => ({ topics: [] })), api("notif_pending").catch(() => []), api("notif_prefs_get").catch(() => ({}))]);
+  const discs = await api("discount_pending").catch(() => []);
   const now = Date.now();
   const ls = d.lessons || [];
   const toMark = ls.filter((l) => l.status === "scheduled" && new Date(l.starts_at).getTime() < now);
@@ -922,6 +923,9 @@ async function renderTeacher() {
     <div class="grid2"><div class="stat"><span class="muted small">Уроков в этом месяце</span><b>${d.month_lessons}</b></div>
     <div class="stat"><span class="muted small">К выплате${d.pay_pct != null ? ` · ${d.pay_pct}% абонемент, ${money(d.private_fee)} частный урок` : ""}</span><b>${money(d.month_payout)}</b></div></div>
     ${teacherOffersHtml(offers)}
+    ${discs.length ? `<h2>Скидки за ваш счёт</h2>${discs.map((x) => `<div class="card"><b>${esc(x.student)}</b><p class="small">${esc(x.what)} · скидка ${money(x.discount)}</p>
+      <p class="small">Ваша выплата: <b>${money(x.now)}</b> вместо ${money(x.was)}. Пока вы не ответили, скидку оплачивает школа.</p>
+      <div class="row"><button class="btn sm primary" data-dsc="${x.id}" data-k="${x.kind}" data-a="1">Согласен</button><button class="btn sm danger" data-dsc="${x.id}" data-k="${x.kind}" data-a="0">Не согласен</button></div></div>`).join("")}` : ""}
     ${toMark.length ? `<h2>Отметьте прошедшие</h2>${toMark.map((l) => `<div class="card"><div class="row between"><b>${fdt(l.starts_at)}</b></div><p>${esc(uname(l.student))}</p>
       <div class="row"><button class="btn sm primary" data-mark="${l.id}" data-s="done">Проведён</button><button class="btn sm danger" data-mark="${l.id}" data-s="no_show">Не пришёл</button><button class="btn sm ghost" data-l="${l.id}">Итоги</button></div></div>`).join("")}` : ""}
     <h2>Расписание</h2>
@@ -937,6 +941,7 @@ async function renderTeacher() {
   bindTeacherOffers($app, offers, renderTeacher); bindTeacherTopics($app);
   $app.querySelectorAll("[data-mark]").forEach((b) => b.onclick = async () => { await run(() => api("lesson_mark", { lesson_id: b.dataset.mark, status: b.dataset.s }), "Отмечено"); renderTeacher(); });
   $app.querySelectorAll("[data-l]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); lessonSheet(ls.find((x) => x.id === b.dataset.l)); });
+  $app.querySelectorAll("[data-dsc]").forEach((b) => b.onclick = async () => { await run(() => api("discount_decide", { kind: b.dataset.k, id: b.dataset.dsc, agree: b.dataset.a === "1" }), b.dataset.a === "1" ? "Согласие записано" : "Отказ записан"); renderTeacher(); });
   $app.querySelectorAll("[data-nack]").forEach((b) => b.onclick = async () => { await run(() => api("notif_ack", { id: b.dataset.nack }), "Подтверждено"); renderTeacher(); });
   q($app, "#npEmail").onchange = (e) => run(() => api("notif_prefs_set", { email_dup: e.target.checked }), "Сохранено");
   q($app, "#npNight").onchange = (e) => run(() => api("notif_prefs_set", { quiet_night: e.target.checked }), "Сохранено");

@@ -1,7 +1,7 @@
 // UNDERFOUND: панель фаундера — воронки заявок, счётчики, затраты, зарплаты преподавателей, итоги.
 // Самостоятельный модуль: подключается в index.ts (finActions) и даёт payrollFor для кабинета преподавателя.
 import { addDays, db, fail, local, localToUtc, weekdayOf } from "./core.ts";
-import { privateFee, teacherPct } from "./pricing.ts";
+import { lessonPayout, privateFee, subDiscountTerms, type SubTerms, teacherPct } from "./pricing.ts";
 
 type U = { id: string; roles: string[] } & Record<string, any>;
 type Ctx = { user: U; s: Record<string, any>; p: Record<string, any> };
@@ -145,22 +145,28 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
   const fromIso = localToUtc(from, 0).toISOString(), toIso = localToUtc(addDays(to, 1), 0).toISOString();
   const { data: teachers } = await db.from("teachers").select("user_id,display_name,pay_pct,private_fee,active");
   const lessons = await fetchAll((a, b) => {
-    let q = db.from("lessons").select("id,teacher_id,subscription_id,starts_at,teacher_fee, student:users!lessons_student_id_fkey(first_name,last_name,username)")
+    let q = db.from("lessons").select("id,teacher_id,subscription_id,starts_at,teacher_fee,discount_by,discount_amount,discount_status, student:users!lessons_student_id_fkey(first_name,last_name,username)")
       .in("status", ["done", "no_show"]).gte("starts_at", fromIso).lt("starts_at", toIso).order("starts_at").range(a, b);
     if (onlyTeacher) q = q.eq("teacher_id", onlyTeacher);
     return q;
   });
   const pr = s.prices ?? {};
   // абонементы и пробные
-  const subs = await inChunks("subscriptions", "id,kind,lessons_total,payment_id,teacher_pct", "id", lessons.map((l) => l.subscription_id));
-  const subPays = await inChunks("payments", "id,amount,status", "id", subs.map((x) => x.payment_id));
+  const subs = await inChunks("subscriptions", "id,kind,lessons_total,payment_id,prepay_payment_id,teacher_pct,list_price,discount_by,discount_amount,discount_status", "id", lessons.map((l) => l.subscription_id));
+  const subPays = await inChunks("payments", "id,amount,status", "id", subs.flatMap((x) => [x.payment_id, x.prepay_payment_id]));
   const payById = new Map(subPays.map((x) => [x.id, x]));
   const subBase = new Map<string, number>();
+  // list — цена одного урока до скидки (от неё считается доля преподавателя), tdisc — скидка за счёт преподавателя на один урок (только согласованная)
+  const subTerms = new Map<string, SubTerms>();
   for (const x of subs) {
     const total = Math.max(1, Number(x.lessons_total) || 1);
-    const pay = x.payment_id ? payById.get(x.payment_id) : null;
-    if (pay) subBase.set(x.id, ["approved", "pending"].includes(pay.status) ? pay.amount / total : 0);
-    else subBase.set(x.id, x.kind === "trial" ? (pr.lesson ?? 0) * (pr.trial_pct ?? 100) / 100 : (pr.subscription ?? 0) / total);
+    // оплата абонемента может состоять из предоплаты и остатка
+    const pays = [...new Set([x.payment_id, x.prepay_payment_id].filter(Boolean))].map((id) => payById.get(id)).filter(Boolean);
+    const live = pays.filter((y: any) => ["approved", "pending"].includes(y.status));
+    if (pays.length) subBase.set(x.id, sum(live.map((y: any) => y.amount)) / total);
+    else subBase.set(x.id, x.list_price != null ? Math.max(0, x.list_price - (x.discount_amount ?? 0)) / total : x.kind === "trial" ? (pr.lesson ?? 0) * (pr.trial_pct ?? 100) / 100 : (pr.subscription ?? 0) / total);
+    const terms = subDiscountTerms(x, sum(live.map((y: any) => y.amount)), pays.length > 0);
+    if (terms) subTerms.set(x.id, terms);
   }
   // индивы: оплата первого урока в цепочке переносов
   const indiv = lessons.filter((l) => !l.subscription_id);
@@ -176,7 +182,7 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
     frontier = rest.map((f) => ({ id: f.id, cur: pm.get(f.cur) as string })).filter((f) => f.cur);
   }
   const by = new Map<string, any>();
-  for (const t of teachers ?? []) by.set(t.user_id, { user_id: t.user_id, name: t.display_name, pay_pct: teacherPct(s, t), private_fee: privateFee(s, t), active: t.active, lessons: 0, base: 0, payout: 0, items: [] as any[] });
+  for (const t of teachers ?? []) by.set(t.user_id, { user_id: t.user_id, name: t.display_name, pay_pct: teacherPct(s, t), private_fee: privateFee(s, t), active: t.active, lessons: 0, base: 0, payout: 0, topup: 0, items: [] as any[] });
   const byMonth: Record<string, number> = {};
   const nm = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "—");
   for (const l of lessons) {
@@ -188,14 +194,15 @@ export async function payrollFor(s: any, from: string, to: string, onlyTeacher?:
     // Доплата за перенос в зарплату не входит: она целиком остаётся школе.
     // разовые правила записи (lessons.teacher_fee, subscriptions.teacher_pct) важнее условий преподавателя
     const own = l.subscription_id ? subs.find((x) => x.id === l.subscription_id) : null;
-    const pay = kind === "trial" ? Math.round(base) : kind === "course" ? Math.round(base * (own?.teacher_pct ?? t.pay_pct) / 100) : (l.teacher_fee ?? t.private_fee);
-    t.lessons++; t.base += Math.round(base); t.payout += pay;
-    t.items.push({ at: l.starts_at, student: nm(l.student), kind, base: Math.round(base), pay });
+    // скидки: школьная и промо не уменьшают долю преподавателя, его собственная вычитается после согласия (см. pricing.ts)
+    const { pay, disc, topup } = lessonPayout({ kind: kind as any, base, pct: Number(own?.teacher_pct ?? t.pay_pct), fee: Number(l.teacher_fee ?? t.private_fee), terms: own ? subTerms.get(own.id) ?? null : null, lesson: l });
+    t.lessons++; t.base += Math.round(base); t.payout += pay; t.topup += topup;
+    t.items.push({ at: l.starts_at, student: nm(l.student), kind, base: Math.round(base), pay, disc, topup });
     const mk = monthKey(local(new Date(l.starts_at)).date);
     byMonth[mk] = (byMonth[mk] ?? 0) + pay;
   }
   const list = [...by.values()].filter((t) => t.lessons || t.active).sort((a, b) => b.payout - a.payout || String(a.name).localeCompare(String(b.name)));
-  return { teachers: list, total: sum(list.map((t) => t.payout)), by_month: byMonth };
+  return { teachers: list, total: sum(list.map((t) => t.payout)), topup: sum(list.map((t) => t.topup)), by_month: byMonth };
 }
 
 const uname = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(" ") || (u?.username ? "@" + u.username : "—");
@@ -480,6 +487,7 @@ export async function financeReport(s: Record<string, any>, from: string, to: st
         const x = B[m]; const inc = x.income - x.refunds; const ee = x.payroll + x.rent + x.utilities + x.operating + x.equipment_rent + x.equipment_sale + x.merch;
         return { month: m, income: inc, expense: ee, profit: inc - ee };
       }),
+      payroll_topup: pay.topup,
       payroll: pay.teachers.map((t: any) => ({ name: t.name, pay_pct: t.pay_pct, private_fee: t.private_fee, lessons: t.lessons, base: t.base, payout: t.payout })),
       rent, load,
     };

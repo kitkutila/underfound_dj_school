@@ -93,7 +93,9 @@ async function offerBuilder(pre = {}) {
         ${isOwner() ? `<label>Процент преподавателя, %</label><input id="ruPct" type="number" min="0" max="100" value="${P.teacher_pct ?? ""}">` : ""}
         <p class="small muted">Преподаватель, день и время выбраны выше.</p></div>
       <p class="small muted">Пустое поле — как обычно (серым показано, сколько получится).</p></details>
-    <label>Своя итоговая сумма, ₸ (пусто — по прайсу)</label><input id="amt" type="number" min="0" placeholder="по прайсу" value="">
+    <label>Скидка</label><select id="dby"><option value="">Нет, по цене</option><option value="school">От школы</option><option value="teacher">От преподавателя</option><option value="promo">Промо-ученик</option></select>
+    <div id="dBox" style="display:none"><div class="grid2"><div><label>Скидка, %</label><input id="dpc" type="number" min="0" max="100" step="any"></div><div><label>К оплате, ₸</label><input id="amt" type="number" min="0" value=""></div></div>
+      <p class="small muted" id="dHint"></p></div>
     <label>Сообщение резиденту (необязательно)</label><textarea id="note" maxlength="500" placeholder="Например: подобрали время под ваши пожелания">${esc((d && d.note) || "")}</textarea>
     <div class="row wrap" style="margin-top:14px"><button class="btn primary" id="enr" disabled>Записать</button><button class="btn" id="go" disabled>Отправить предложение</button></div>`, (el) => {
     const drawStu = () => {
@@ -132,6 +134,38 @@ async function offerBuilder(pre = {}) {
       const sum = (Number(val(el, "#ruStudio")) || (val(el, "#ruStudio") === "0" ? 0 : studio)) + ((q(el, "#ruFee") && Number(val(el, "#ruFee"))) || (q(el, "#ruFee") && val(el, "#ruFee") === "0" ? 0 : fee));
       q(el, "#ruSum").innerHTML = `Стоимость урока: <b>${money(sum)}</b>`;
     };
+    const numOr = (sel, def) => { const i = q(el, sel); return i && i.value !== "" && !isNaN(Number(i.value)) ? Number(i.value) : def; };
+    // цена до скидки: как её посчитает сервер (прайс, условия преподавателя или разовое правило)
+    const listPrice = () => {
+      const k = val(el, "#kind"), tt = teachers.find((x) => x.user_id === val(el, "#t")) || {}, n = Number(val(el, "#n")) || 0;
+      if (k === "subscription") return numOr("#ruPrice", tt.sub_price ?? base.sub);
+      if (k === "trial") { const p = S.settings.prices; return Math.round((p.lesson ?? 0) * (p.trial_pct ?? 100) / 100); }
+      if (k === "rental") return numOr("#ruRent", rentSum(n)) + extras.filter((x) => { const c = el.querySelector(`[data-ex="${x.id}"]`); return c && c.checked; }).reduce((a, x) => a + (x.price_type === "per_hour" ? x.price * n : x.price), 0);
+      const studio = rentSum(2), fee = isOwner() ? (tt.private_fee ?? base.fee) : Math.max(0, (tt.private_price ?? 0) - studio);
+      return q(el, "#ruStudio").value !== "" || (q(el, "#ruFee") && q(el, "#ruFee").value !== "") ? numOr("#ruStudio", studio) + numOr("#ruFee", fee) : (tt.private_price ?? studio + fee);
+    };
+    const discHints = (src) => {
+      const by = val(el, "#dby"), k = val(el, "#kind"), list = listPrice();
+      q(el, "#dBox").style.display = by ? "" : "none";
+      if (!by) return;
+      if (src === "pct" && val(el, "#dpc") !== "") q(el, "#amt").value = Math.max(0, Math.round(list * (1 - Math.min(100, Number(val(el, "#dpc")) || 0) / 100)));
+      else if (val(el, "#amt") !== "") q(el, "#dpc").value = list > 0 ? Math.round((1 - Number(val(el, "#amt")) / list) * 1000) / 10 : 0;
+      if (val(el, "#amt") === "") return void (q(el, "#dHint").textContent = `Цена без скидки: ${money(list)}. Укажите процент или сумму к оплате.`);
+      const amount = Math.max(0, Number(val(el, "#amt")) || 0), disc = list - amount;
+      if (disc <= 0) return void (q(el, "#dHint").textContent = `Сумма не ниже цены (${money(list)}): это не скидка. Чтобы поднять цену, используйте разовое правило.`);
+      const who = { school: "Разницу оплачивает школа: преподаватель получает свою долю от полной цены.", teacher: "Вычитается из выплаты преподавателя после его согласия в боте. Пока согласия нет или он отказался, разницу оплачивает школа.", promo: "Промо-ученик: сначала уменьшается доход школы. Если его не хватает, школа доплачивает преподавателю из своих." }[by];
+      let split = "";
+      if (isOwner() && k !== "rental") {
+        const tt = teachers.find((x) => x.user_id === val(el, "#t")) || {};
+        const share = k === "indiv" ? numOr("#ruFee", tt.private_fee ?? base.fee) : k === "trial" ? list : Math.round(list * numOr("#ruPct", tt.pay_pct ?? base.pct) / 100);
+        const tch = by === "teacher" ? Math.max(0, share - disc) : share, school = amount - tch;
+        split = `<br><b>Ученик платит ${money(amount)}</b> · преподавателю ${money(tch)} · ${school >= 0 ? `школе ${money(school)}` : `доход школы 0, школа доплачивает преподавателю ${money(-school)}`}`;
+      }
+      q(el, "#dHint").innerHTML = `Цена ${money(list)}, скидка ${money(disc)}. ${who}${split}`;
+    };
+    q(el, "#dby").onchange = () => discHints(); q(el, "#dpc").oninput = () => discHints("pct"); q(el, "#amt").oninput = () => discHints("amt");
+    ["#ruStudio", "#ruFee", "#ruRent", "#ruPrice", "#ruPct", "#t", "#n", "#kind"].forEach((s) => q(el, s) && q(el, s).addEventListener("input", () => discHints(val(el, "#dpc") !== "" ? "pct" : "amt")));
+    el.querySelectorAll("[data-ex]").forEach((c) => c.addEventListener("change", () => discHints(val(el, "#dpc") !== "" ? "pct" : "amt")));
     ["#ruStudio", "#ruFee", "#ruRent", "#ruPrice", "#ruPct", "#t", "#n"].forEach((s) => q(el, s) && q(el, s).addEventListener("input", ruleHints));
     q(el, "#t").addEventListener("change", ruleHints);
     const sync = () => {
@@ -143,12 +177,20 @@ async function offerBuilder(pre = {}) {
       q(el, "#rule").style.display = k === "trial" ? "none" : "";
       q(el, "#rIndiv").style.display = k === "indiv" ? "" : "none"; q(el, "#rRent").style.display = isR ? "" : "none"; q(el, "#rSub").style.display = k === "subscription" ? "" : "none";
       ruleHints();
+      const tOpt = q(el, '#dby option[value="teacher"]'), pOpt = q(el, '#dby option[value="promo"]');
+      tOpt.hidden = tOpt.disabled = isR; pOpt.hidden = pOpt.disabled = isR;
+      if (isR && ["teacher", "promo"].includes(val(el, "#dby"))) q(el, "#dby").value = "school";
+      discHints(val(el, "#dpc") !== "" ? "pct" : "amt");
       hour = null; q(el, "#slots").innerHTML = ""; setGo(false);
       q(el, "#enr").style.display = d ? "none" : "";
     };
     q(el, "#kind").onchange = sync; sync();
     hour = d ? (P.start_hour ?? null) : (pre.hour ?? null);
-    if (pre.amount === 0) q(el, "#amt").value = "0";
+    if (pre.amount === 0) { q(el, "#dby").value = "school"; q(el, "#amt").value = "0"; }
+    else if (d && P.discount_by) { q(el, "#dby").value = P.discount_by; q(el, "#amt").value = d.amount; }
+    discHints("amt");
+    // сумма к оплате и вид скидки для отправки; null — скидка выбрана, но не заполнена
+    const discOut = () => { const by = val(el, "#dby"); if (!by) return { amount: "", discount_by: undefined }; if (val(el, "#amt") === "") { toast("Укажите скидку: процент или сумму к оплате", true); return null; } return { amount: val(el, "#amt"), discount_by: by }; };
     ["#t", "#pair", "#su", "#date", "#hrs", "#n"].forEach((s) => { const i = q(el, s); if (i) i.addEventListener("change", () => { hour = null; q(el, "#slots").innerHTML = ""; setGo(false); }); });
     const pick = (b) => { q(el, "#slots").querySelectorAll(".slot").forEach((x) => x.classList.remove("on")); b.classList.add("on"); hour = Number(b.dataset.h); setGo(true); haptic(); };
     q(el, "#find").onclick = async () => {
@@ -171,11 +213,13 @@ async function offerBuilder(pre = {}) {
     q(el, "#go").onclick = async () => {
       if (!student) return toast("Выберите резидента или введите его @ник", true);
       const k = val(el, "#kind"), date = val(el, "#date");
-      const params = k === "rental" ? { date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex), ...opt({ rental_price: val(el, "#ruRent") }) }
+      const dsc = discOut(); if (!dsc) return;
+      const params0 = k === "rental" ? { date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex), ...opt({ rental_price: val(el, "#ruRent") }) }
         : k === "subscription" ? { teacher_id: val(el, "#t"), day_pair: val(el, "#pair"), start_date: date, start_hour: hour, ...opt({ price: val(el, "#ruPrice"), teacher_pct: val(el, "#ruPct") }) }
         : k === "trial" ? { teacher_id: val(el, "#t"), date, start_hour: hour }
         : { teacher_id: val(el, "#t"), date, start_hour: hour, hours: Number(val(el, "#hrs")), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd"), ...opt({ fee: val(el, "#ruFee"), studio: val(el, "#ruStudio") }) };
-      const body = { id: d ? d.id : undefined, kind: k, params, amount: val(el, "#amt"), note: val(el, "#note"), lead_id: pre.lead_id || (d && d.lead_id) || undefined };
+      const params = { ...params0, ...opt({ discount_by: dsc.discount_by }) };
+      const body = { id: d ? d.id : undefined, kind: k, params, amount: dsc.amount, note: val(el, "#note"), lead_id: pre.lead_id || (d && d.lead_id) || undefined };
       if (student.id) body.student_id = student.id; else body.username = student.username;
       const pr = await run(() => api("proposal_create", body));
       if (pr) await sendProposal(pr.id, pr);
@@ -184,11 +228,12 @@ async function offerBuilder(pre = {}) {
       if (!student) return toast("Выберите резидента", true);
       if (!student.id) return toast("Записать можно только того, кто уже открывал бота или заведён карточкой. Отправьте ему предложение", true);
       const k = val(el, "#kind"), date = val(el, "#date");
-      const base = { student_id: student.id, teacher_id: val(el, "#t"), start_hour: hour, amount: val(el, "#amt"), lead_id: pre.lead_id };
-      if (k === "rental") await run(() => api("rental_create", { student_id: student.id, lead_id: pre.lead_id, date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), amount: val(el, "#amt"), ...opt({ rental_price: val(el, "#ruRent") }), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex) }), "Студия забронирована, резиденту отправлено уведомление");
+      const dsc = discOut(); if (!dsc) return;
+      const base = { student_id: student.id, teacher_id: val(el, "#t"), start_hour: hour, amount: dsc.amount, lead_id: pre.lead_id, ...opt({ discount_by: dsc.discount_by }) };
+      if (k === "rental") await run(() => api("rental_create", { student_id: student.id, lead_id: pre.lead_id, date, start_hour: hour, hours: Number(val(el, "#n")), setup_id: val(el, "#su"), amount: dsc.amount, ...opt({ rental_price: val(el, "#ruRent") }), extras: [...el.querySelectorAll("[data-ex]")].filter((c) => c.checked).map((c) => c.dataset.ex) }), "Студия забронирована, резиденту отправлено уведомление");
       else if (k === "indiv")
         await run(() => api("weekend_lesson_create", { ...base, date, hours: val(el, "#hrs"), xfer_max: val(el, "#xm"), xfer_pct: val(el, "#xp"), xfer_days: val(el, "#xd"), ...opt({ fee: val(el, "#ruFee"), studio: val(el, "#ruStudio") }) }), "Записано");
-      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date, waitlist: k === "subscription" && q(el, "#wl").checked, ...(k === "subscription" ? opt({ teacher_pct: val(el, "#ruPct") }) : {}), ...(k === "subscription" && val(el, "#amt") === "" ? opt({ amount: val(el, "#ruPrice") }) : {}) }), "Записано, резиденту отправлено уведомление");
+      else await run(() => api("subscription_create", { ...base, kind: k, day_pair: val(el, "#pair"), start_date: date, date, waitlist: k === "subscription" && q(el, "#wl").checked, ...(k === "subscription" ? opt({ teacher_pct: val(el, "#ruPct"), price: val(el, "#ruPrice") }) : {}) }), "Записано, резиденту отправлено уведомление");
       closeSheet(); renderAdmin();
     };
   });
